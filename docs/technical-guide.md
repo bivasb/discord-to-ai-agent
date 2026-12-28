@@ -1,6 +1,6 @@
 # Discord Automation for Muse
 
-Version 0.2.1 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
+Version 0.2.2 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
 
 The extension reads Discord's page elements and operates Muse's chat composer. It uses no OCR, AI model, relay server, Discord account token, or trading API. Capturing and queuing happen on your computer. Clicking Send transmits the selected message text to Muse through your signed-in browser session.
 
@@ -62,7 +62,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 - Waits when a recognizable Stop response control is present or the composer already contains a draft.
 - Leaves uncertain deliveries for manual review instead of automatically sending them again.
 
-## Update an existing installation to 0.2.1
+## Update an existing installation to 0.2.2
 
 1. Replace the project files in the same folder you originally loaded. Keep the folder path unchanged.
 2. In `chrome://extensions`, click **Reload** on the existing extension. Do not remove it or load a second copy; the existing extension's local queue should remain attached to that installation.
@@ -73,7 +73,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 7. Select **Automatically send to Muse**. The label below the dropdown should confirm **Saved: Automatically send to Muse** without pressing another button.
 8. Choose **Start capture** for ongoing forwarding, or **Send to Muse** on the first pending item to send just that saved test message.
 
-**What changed in 0.2.1:** Muse uses the same control to start audio when the app's composer is empty and to send when text has been processed. Version 0.2.0 verified page text but accepted any enabled element matched by the selected Send selector. That could click the microphone before Muse's editor state caught up. The new version keeps the real editor focused, inserts text once, waits for the exact text and the verified Send control to remain stable on consecutive polls, and rechecks both immediately before clicking. It rejects recognized microphone/audio controls and enabled controls that still match their empty-state signature. A selected icon-only control must be calibrated with a typed, unsent draft. The older picker selector is never sufficient by itself. If Send is not verified within five seconds, an exact draft remains staged and can be rechecked without reinserting it. Legacy staged/review items remain protected until you inspect Muse.
+**What changed in 0.2.2:** Muse uses the same control to start audio when the app's composer is empty and to send when text has been processed. Version 0.2.0 verified page text but accepted any enabled element matched by the selected Send selector. That could click the microphone before Muse's editor state caught up. The new version keeps the real editor focused, inserts text once, waits for the exact text and the verified Send control to remain stable on consecutive polls, and rechecks both immediately before clicking. It rejects recognized microphone/audio controls and enabled controls that still match their empty-state signature. A selected icon-only control must be calibrated with a typed, unsent draft. The older picker selector is never sufficient by itself. If Send is not verified within five seconds, an exact draft remains staged and can be rechecked without reinserting it. Legacy staged/review items remain protected until you inspect Muse.
 
 **What changed in 0.2.0:** the old extractor could fall back from a candidate row ID to somebody else's message body. It could therefore capture the same body under two different IDs. The new extractor requires canonical row/body IDs and only reads embeds owned by that row. On upgrade, pending duplicates are marked skipped when a matching pending, submitted, staged, or uncertain copy already exists. Exact-ID duplicate records are collapsed. Capture is paused during the upgrade; the existing delivery mode is preserved. The audit does not erase distinct pending messages or pretend that an uncertain send succeeded.
 

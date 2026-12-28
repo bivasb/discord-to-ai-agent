@@ -141,7 +141,7 @@ async function attempt(job) {
   }
   try {
     const result = await withTimeout(chrome.tabs.sendMessage(job.target.tabId,{
-      type:'DELIVER',id:job.id,text:job.text,mode:job.mode,target:job.target,version:VERSION,resumeStaged:job.resumeStaged,emptySignatures:job.emptySignatures
+      type:'DELIVER',id:job.id,text:job.text,mode:job.mode,manual:job.manual,target:job.target,version:VERSION,resumeStaged:job.resumeStaged,emptySignatures:job.emptySignatures
     }),18000);
     if (!result || !['submitted','staged','review','blocked'].includes(result.status)) {
       throw new Error('No valid delivery acknowledgment. Check Muse before retrying.');
@@ -325,7 +325,8 @@ async function handle(message, sender) {
       const tab = await chrome.tabs.get(target.tabId);
       if (!samePage(tab.url, target.url)) throw new Error('Return to the connected Muse thread.');
       await ensureReceiver('target',target);
-      await chrome.tabs.sendMessage(target.tabId, {type:'PICK', kind:message.kind,target});
+      const selection = await chrome.tabs.sendMessage(target.tabId, {type:'PICK', kind:message.kind,target});
+      if (!selection?.ok) throw new Error(selection?.error || 'Could not start control selection. Refresh the destination tab.');
       await chrome.tabs.update(target.tabId, {active:true});
       if (Number.isInteger(tab.windowId)) await chrome.windows.update(tab.windowId, {focused:true});
       return {};

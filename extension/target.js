@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__mdcTarget === '0.2.1') return;
-  globalThis.__mdcTarget = '0.2.1';
+  if (globalThis.__mdcTarget === '0.2.2') return;
+  globalThis.__mdcTarget = '0.2.2';
   const dom = globalThis.__mdcDom;
   const receipts = new Map();
   function record(id,result) {
@@ -9,14 +9,19 @@
   }
   let working = false;
   let cancelPicker = null;
+  let pickerSaving = false;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function deliver(message) {
-    if (message.version !== '0.2.1') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
+    if (message.version !== '0.2.2') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
     const receipt = receipts.get(message.id);
     if (receipt && !(receipt.status === 'staged' && message.resumeStaged)) return receipt;
-    if (working || cancelPicker) return {status:'blocked',note:'Another delivery or control selection is running.'};
     if (location.href !== message.target.url) return {status:'blocked',note:'Muse is no longer on the selected thread.'};
+    if (working) return {status:'blocked',note:'A delivery is already running; waiting for it to finish.'};
+    if (cancelPicker) {
+      if (message.manual && !pickerSaving) cancelPicker();
+      else return {status:'blocked',note:'Control selection is open. Finish selecting, press Esc in the destination chat, or use Send next to cancel an idle picker. Selection expires after 60 seconds.'};
+    }
     const expected = dom.normalizeInputText(message.text);
     if (!expected) return {status:'blocked',note:'Nothing to send: message text is empty.'};
     let input;
@@ -165,11 +170,14 @@
   }
 
   function pick(kind,target) {
+    if (target?.url && location.href !== target.url) throw new Error('Return to the connected destination chat.');
+    if (working || pickerSaving) throw new Error('Wait for the active delivery or selection save to finish.');
     cancelPicker?.();
+    let expiry;
     const banner = document.createElement('div');
     banner.textContent = kind === 'input'
-      ? 'muse-discord-comms: click the message box. Escape cancels.'
-      : 'muse-discord-comms: with an unsent draft typed, click the actual Send icon (not the microphone). Escape cancels.';
+      ? 'muse-discord-comms: click the message box. Escape cancels; selection expires after 60 seconds.'
+      : 'muse-discord-comms: with an unsent draft typed, click the actual Send icon (not the microphone). Escape cancels; selection expires after 60 seconds.';
     Object.assign(banner.style, {position:'fixed', top:'12px', left:'12px', right:'12px', padding:'16px', background:'#172737', color:'white', zIndex:'2147483647', borderRadius:'8px', font:'14px system-ui', pointerEvents:'none'});
     const outline = document.createElement('div');
     Object.assign(outline.style, {position:'fixed', border:'3px solid #25b9b0', pointerEvents:'none', zIndex:'2147483646'});
@@ -188,16 +196,20 @@
       Object.assign(outline.style, {display:'block', left:r.left+'px', top:r.top+'px', width:r.width+'px', height:r.height+'px'});
     }
     function cleanup() {
+      clearTimeout(expiry);
+      const current = cancelPicker === cleanup;
       document.removeEventListener('pointermove', move, true);
       document.removeEventListener('click', click, true);
       for (const type of ['pointerdown','pointerup','mousedown','mouseup']) document.removeEventListener(type,blockPointer,true);
       document.removeEventListener('keydown', key, true);
-      banner.remove(); outline.remove(); cancelPicker = null;
+      banner.remove(); outline.remove();
+      if (current) { cancelPicker = null; pickerSaving = false; }
     }
     function click(event) {
       const el = candidate(event.target);
       if (!el) return;
       event.preventDefault(); event.stopImmediatePropagation();
+      if (pickerSaving) return;
       try {
         const selector = dom.selectorFor(el);
         let sendSignature;
@@ -209,11 +221,18 @@
           if (!info.enabled || info.voice || !info.signature || dom.busy()) throw new Error('This is not an enabled Send control. Wait for the Send icon to appear.');
           sendSignature = info.signature;
         }
+        pickerSaving = true;
         chrome.runtime.sendMessage({type:'PICK_RESULT',kind,selector,sendSignature}).then(reply => {
+          if (cancelPicker !== cleanup) return;
+          pickerSaving = false;
           if (reply?.ok) cleanup();
-          else banner.textContent = reply?.error || 'Selection was not saved.';
-        }).catch(error => { banner.textContent = error.message; });
-      } catch (error) { banner.textContent = error.message + ' Escape cancels.'; }
+          else banner.textContent = (reply?.error || 'Selection was not saved.') + ' Escape cancels.';
+        }).catch(error => {
+          if (cancelPicker !== cleanup) return;
+          pickerSaving = false;
+          banner.textContent = error.message + ' Escape cancels.';
+        });
+      } catch (error) { pickerSaving = false; banner.textContent = error.message + ' Escape cancels; selection expires after 60 seconds.'; }
     }
     function blockPointer(event) {
       // Prevent the selected site's pointer handlers from recording audio or
@@ -226,11 +245,12 @@
     for (const type of ['pointerdown','pointerup','mousedown','mouseup']) document.addEventListener(type,blockPointer,true);
     document.addEventListener('keydown', key, true);
     cancelPicker = cleanup;
+    expiry = setTimeout(cleanup,60000);
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === 'TARGET_PING') {
-      sendResponse({version:'0.2.1'});
+      sendResponse({version:'0.2.2'});
     }
     if (message.type === 'TARGET_INSPECT') {
       try { sendResponse({ok:true, diagnostic:inspect(message.target)}); }
@@ -241,8 +261,8 @@
       return true;
     }
     if (message.type === 'PICK') {
-      pick(message.kind,message.target);
-      sendResponse({ok:true});
+      try { pick(message.kind,message.target); sendResponse({ok:true}); }
+      catch (error) { sendResponse({ok:false,error:error.message}); }
     }
     if (message.type === 'FORGET_RECEIPT') {
       receipts.delete(message.id);

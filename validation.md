@@ -1,3 +1,10 @@
+# Picker-lock recovery patch (0.2.2)
+
+- 115 automated Node tests passed, including three new picker-lock regression tests: manual cancellation, automatic expiry, and rejecting selection during active delivery.
+- Live signed-in browser behavior has not been verified for this patch.
+
+---
+
 # Release audit: 0.2.1
 
 December 22, 2026.

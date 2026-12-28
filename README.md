@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**Current release: 0.2.1 · Muse integration · Chrome 120+ · MIT license**
+**Current release: 0.2.2 · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -73,6 +73,10 @@ In the author's separate trading setup, an AI agent can interpret alerts and sub
 
 The extension can capture text in posts that also contain screenshots, but it does not read text inside images. It does not require the posts to remain on screen after capture. If delivery is uncertain, check the Muse thread before retrying. See [Delivery modes and status](#delivery-modes-and-status) for recovery options.
 
+
+## Recovering from a stuck control selection
+
+If the queue reports that a delivery or control selection is running, press **Esc** on the destination chat tab, or click **Send next** to cancel an idle picker and deliver the first queued item. An abandoned picker automatically expires after 60 seconds. An active delivery or selection save is not interrupted. Inspect the destination first if any prior item is marked review.
 
 ## Compatibility and limitations
 

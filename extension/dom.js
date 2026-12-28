@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.1') return;
+  if (globalThis.__mdcDom?.version === '0.2.2') return;
   const ROWS = '[id^="chat-messages-"], [data-list-item-id^="chat-messages___"]';
   const clean = value => String(value ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
   function textOf(root) {
@@ -298,5 +298,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.1', ROWS, clean, textOf, rowIdentity, extract, rows, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.2', ROWS, clean, textOf, rowIdentity, extract, rows, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();
