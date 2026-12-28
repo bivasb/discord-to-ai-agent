@@ -37,12 +37,20 @@ async function harness(options={}) {
   };
   class Clock extends Date { static now(){return now;} }
   const location={href:url};
-  const context=vm.createContext({__mdcDom:dom,Date:Clock,location,chrome:{runtime:{onMessage:{addListener:fn=>{listener=fn;}}}},
-    setTimeout:(fn,ms)=>{now+=ms;return setImmediate(fn);}});
+  const handlers=new Map(), timers=new Map();
+  let sequence=0;
+  const document={
+    createElement:()=>({style:{},remove(){}}),
+    documentElement:{append(){}},
+    addEventListener:(type,fn)=>{if(!handlers.has(type))handlers.set(type,new Set());handlers.get(type).add(fn);},
+    removeEventListener:(type,fn)=>handlers.get(type)?.delete(fn)
+  };
+  const context=vm.createContext({__mdcDom:dom,Date:Clock,location,document,clearTimeout:id=>timers.delete(id),chrome:{runtime:{onMessage:{addListener:fn=>{listener=fn;}}}},
+    setTimeout:(fn,ms)=>{if(ms===60000){const id=++sequence;timers.set(id,fn);return id;}now+=ms;return setImmediate(fn);}});
   vm.runInContext(code,context);
   const request=message=>new Promise(resolve=>listener(message,{},resolve));
-  const deliver=(id='one',mode='send',resumeStaged=false)=>request({type:'DELIVER',version:'0.3.1',id,mode,resumeStaged,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
-  return {input,location,request,deliver,get fills(){return fills;},get clicks(){return clicks;}};
+  const deliver=(id='one',mode='send',resumeStaged=false,manual=false)=>request({type:'DELIVER',version:'0.3.2',id,mode,resumeStaged,manual,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
+  return {input,location,request,deliver,handlers,expire(){for(const fn of [...timers.values()])fn();},get fills(){return fills;},get clicks(){return clicks;}};
 }
 test('Send can appear only after composer text is inserted',async()=>{
   const h=await harness();const result=await h.deliver();
@@ -97,4 +105,25 @@ test('staged text may be safely sent after receiver reload only if the composer 
 test('identical concurrent target requests cannot click Send twice',async()=>{
   const h=await harness();const results=await Promise.all([h.deliver(),h.deliver()]);
   assert.equal(h.clicks,1);assert.equal(results.filter(x=>x.status==='submitted').length,1);
+});
+
+test('idle picker blocks automatic delivery but a manual Send next cancels and delivers once',async()=>{
+  const h=await harness();
+  assert.equal((await h.request({type:'PICK',kind:'send',target:{url}})).ok,true);
+  const blocked=await h.deliver();assert.equal(blocked.status,'blocked');assert.match(blocked.note,/Control selection is open/);
+  assert.equal(h.fills,0);assert.equal(h.clicks,0);
+  assert.equal((await h.deliver('one','send',false,true)).status,'submitted');
+  assert.equal(h.clicks,1);assert.equal(h.handlers.get('click').size,0);
+});
+test('abandoned picker expires and automatic delivery resumes with no extra clicks',async()=>{
+  const h=await harness();await h.request({type:'PICK',kind:'input',target:{url}});
+  assert.equal((await h.deliver()).status,'blocked');
+  h.expire();assert.equal(h.handlers.get('click').size,0);
+  assert.equal((await h.deliver()).status,'submitted');assert.equal(h.clicks,1);
+});
+test('starting a picker during active delivery is rejected',async()=>{
+  const h=await harness({enableDelay:500});const pending=h.deliver();
+  const picker=await h.request({type:'PICK',kind:'send',target:{url}});
+  assert.equal(picker.ok,false);assert.match(picker.error,/active delivery/);
+  assert.equal((await pending).status,'submitted');assert.equal(h.clicks,1);
 });

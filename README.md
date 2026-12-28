@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to one selected Muse, ChatGPT, Claude or Grok chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.3.1 release candidate · Four provider adapters · Chrome 120+ · MIT license**
+**0.3.2 release candidate · Four provider adapters · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -75,9 +75,13 @@ In the author's separate trading setup, an AI agent can interpret alerts and sub
 The extension can capture text in posts that also contain screenshots, but it does not read text inside images. It does not require the posts to remain on screen after capture. If delivery is uncertain, check the selected conversation before retrying. See [Delivery modes and status](docs/technical-guide.md#delivery-modes-and-status) for recovery options.
 
 
+## Recovering from a stuck control selection
+
+If the queue reports that a delivery or control selection is running, press **Esc** on the destination chat tab, or click **Send next** to cancel an idle picker and deliver the first queued item. An abandoned picker automatically expires after 60 seconds. An active delivery or selection save is not interrupted. Inspect the destination first if any prior item is marked review.
+
 ## Compatibility and limitations
 
-Muse's existing capture and send path is retained and confirmed working in live use. ChatGPT attempts to resolve its live Send control rather than relying on a saved icon fingerprint, but live testing has shown unreliable submission. Claude and Grok remain experimental. **136 automated tests passed during development; these do not establish live provider reliability.** Sites may change their UI. Start with a harmless test channel and verify each provider before unattended use.
+Muse's existing capture and send path is retained and confirmed working in live use. ChatGPT attempts to resolve its live Send control rather than relying on a saved icon fingerprint, but live testing has shown unreliable submission. Claude and Grok remain experimental. **139 automated tests passed during development; these do not establish live provider reliability.** Sites may change their UI. Start with a harmless test channel and verify each provider before unattended use.
 
 On the ChatGPT homepage, open an existing conversation from the sidebar so the URL contains `/c/…`, then reopen the extension and click **Connect this AI chat tab**. The popup displays this instruction automatically on unsupported chat landing pages. Only existing, exact conversation URLs are supported; new-chat landing pages and Grok inside X are excluded. Keep Chrome and both connected tabs open, with Discord at its newest messages. Sleeping devices, discarded tabs and network interruptions can interrupt capture. Text inside images is not extracted. Use content you have permission to forward and check applicable platform terms. Delivery is not guaranteed exactly once.
 

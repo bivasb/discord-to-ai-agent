@@ -1,3 +1,10 @@
+# Picker-lock recovery patch (0.3.2)
+
+- 139 automated Node tests passed, including three new picker-lock regression tests: manual cancellation, automatic expiry, and rejecting selection during active delivery.
+- Live signed-in browser behavior has not been verified for this patch.
+
+---
+
 # Release candidate audit: 0.3.1
 
 - 136 automated Node tests passed, including six new ChatGPT regressions: stale selector/fingerprint, shared microphone ID, ambiguous or unchanged empty-state controls, delayed icon-only Send, and resuming a staged draft without reinserting it; plus popup guidance.
