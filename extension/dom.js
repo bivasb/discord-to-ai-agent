@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.3.3') return;
+  if (globalThis.__mdcDom?.version === '0.3.4') return;
   const CONTENT = '[id^="message-content-"]';
   const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
   const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
@@ -110,7 +110,7 @@
     return {
       rowId:(row.id||'').slice(0,180),listItemId:(row.getAttribute('data-list-item-id')||'').slice(0,180),
       bodyIds:owned(row,CONTENT,id).map(node=>node.id).slice(0,4),
-      state,tag:row.tagName.toLowerCase(),strategy:canonicalIdentity(row)===id?'canonical':'structural',
+      state,idShape:id&&((BigInt(id)&4194303n)===0n)?'timestamp-only':'snowflake',tag:row.tagName.toLowerCase(),strategy:canonicalIdentity(row)===id?'canonical':'structural',
       authorMethod:owned(row,'[id="message-username-'+id+'"]',id).length?'own':'grouped-or-unknown',
       detached:!row.isConnected
     };
@@ -159,12 +159,14 @@
     if(!root) return {listFound:false,visibleRows:0,identifiedRows:0,textRows:0};
     // Count semantic bodies without extracting their text each heartbeat.
     const anchors=[...root.querySelectorAll(CONTENT+', '+CONTENT_HINTS)];
-    const ids=new Set(), identified=new Set();
+    const ids=new Set(), identified=new Set(),unreadable=new Set(),samples=[];
+    let layoutRows=0;
     for(const [index,body] of anchors.entries()) {
       const row=rowFor(body);
       const id=bodyId(body)||(row&&rowIdentity(row))||'unknown:'+index;
       ids.add(id);
       if(row && rowIdentity(row)===id) identified.add(id);
+      else unreadable.add(id);
     }
     const mounted=new Set(root.querySelectorAll(ROWS+', [data-message-id]'));
     // Independent structural count catches wholesale ID changes.
@@ -177,9 +179,19 @@
     for(const [index,row] of [...mounted].entries()) {
       const id=rowIdentity(row);
       if(id) { ids.add(id); identified.add(id); }
-      else ids.add(row.id||row.getAttribute('data-list-item-id')||'unidentified:'+index);
+      else {
+        const key=row.id||row.getAttribute('data-list-item-id')||'unidentified:'+index;
+        ids.add(key);
+        const messageEvidence=row.matches(ROWS+', [data-message-id]')||row.querySelector(CONTENT+', '+CONTENT_HINTS);
+        if(messageEvidence)unreadable.add(key);else layoutRows++;
+        if(samples.length<6)samples.push({
+          tag:row.tagName.toLowerCase(),role:row.getAttribute('role')||'',
+          id:(row.id||'').slice(0,180),listItemId:(row.getAttribute('data-list-item-id')||'').slice(0,180),
+          classes:(row.getAttribute('class')||'').slice(0,180),messageEvidence:Boolean(messageEvidence)
+        });
+      }
     }
-    return {listFound:true,visibleRows:ids.size,identifiedRows:identified.size,textRows:anchors.length,extractedTextRows:[...identified].filter(id=>extracted.has(id)).length};
+    return {listFound:true,unidentifiedMessageRows:unreadable.size,unclassifiedLayoutRows:layoutRows,unidentifiedSamples:samples,visibleRows:ids.size,identifiedRows:identified.size,textRows:anchors.length,extractedTextRows:[...identified].filter(id=>extracted.has(id)).length};
   }
   function visible(el) {
     return el instanceof HTMLElement && el.getClientRects().length > 0
@@ -463,5 +475,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.3.3', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, captureInfo, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, hasAttachments, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.3.4', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, captureInfo, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, hasAttachments, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();

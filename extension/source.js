@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.3.3';
+  const VERSION = '0.3.4';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
@@ -11,13 +11,13 @@
   // live in the worker, never here: this script must not discard a post, but
   // a changed text for a known ID is a late fragment or an edit and must be
   // handed over again so the queued copy can be updated.
-  const sentText=new Map(),inFlight=new Map();
+  const sentText=new Map(),inFlight=new Map(),provisional=new Map();
   const fingerprint=item=>JSON.stringify([item.text,item.author||'']);
   const nodes=new WeakMap(),run=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
   let nodeSequence=0;
   const notices=new Set();
   function emit(code,id,details={}){
-    const key=code+':'+id+':'+(details.otherId||'');
+    const key=code+':'+id+':'+(details.otherId||'')+':'+(details.reason||'');
     if(notices.has(key))return;
     notices.add(key);if(notices.size>2000)notices.delete(notices.values().next().value);
     request({type:'SOURCE_DIAGNOSTIC',version:VERSION,code,id,...details}).catch(()=>{});
@@ -39,6 +39,32 @@
   const request=payload=>chrome.runtime.sendMessage(payload);
   const currentPage=()=>config?.source?.url===location.href;
   const idTime=id=>Number((BigInt(id)>>22n)+1420070400000n);
+  function correlateConfirmation(item,row){
+    const now=Date.now();
+    for(const [id,old] of provisional)if(now-old.at>30000)provisional.delete(id);
+    if(item.capture.idShape==='timestamp-only'){
+      if(!provisional.has(item.id))provisional.set(item.id,{item,row,at:now,confirmedId:null});
+      return;
+    }
+    const author=dom.clean(item.author);
+    if(!author||author==='Unknown author')return;
+    for(const [id,old] of provisional){
+      const delta=idTime(item.id)-idTime(id);
+      if(old.confirmedId&&old.confirmedId!==item.id)continue;
+      if(delta<0||delta>30000||old.item.text!==item.text||dom.clean(old.item.author)!==author)continue;
+      // ID shape is only a suspicion. Require observed replacement/removal
+      // of the old DOM representation as well as text+known author matching.
+      if(old.row.isConnected&&old.row!==row)continue;
+      old.confirmedId=item.id;
+      item.aliasOf=id;
+      Object.assign(item.capture,{confirmationOf:id,replacedNodeKey:old.item.capture.nodeKey,replacementObserved:true});
+      const entry=pending.get(id);
+      if(entry){clearTimeout(entry.timer);pending.delete(id);}
+      seen.add(id);sentText.set(id,fingerprint(old.item));
+      emit('confirmation_correlated',item.id,{otherId:id,capture:item.capture,otherCapture:old.item.capture,deltaMs:delta});
+      break;
+    }
+  }
   function clearPending() {
     for(const entry of pending.values()) clearTimeout(entry.timer);
     pending.clear();
@@ -62,6 +88,7 @@
         return;
       }
     }
+    if(entry.row?.isConnected)correlateConfirmation(entry.item,entry.row);
     const liveCapture=entry.row?.isConnected?dom.captureInfo(entry.row):entry.item.capture;
     if(liveCapture?.state==='sending'||liveCapture?.state==='failed'){
       if(!entry.row?.isConnected||liveCapture.state==='failed'){
@@ -109,6 +136,7 @@
   }
   function remember(item,row) {
     item=annotate(item,row);
+    correlateConfirmation(item,row);
     if(item.text)extracted.add(item.id);
     if(!config?.enabled||!currentPage()||idTime(item.id)<startedAt-1000||idTime(item.id)<=seenBefore)return;
     const old=pending.get(item.id),flight=inFlight.get(item.id),key=fingerprint(item);
@@ -200,7 +228,7 @@
     const changed=epoch!==state.session.epoch;
     config=state.config;epoch=state.session.epoch;startedAt=state.session.startedAt;revision=state.revision;
     seenBefore=state.seenBefore||0;
-    if(changed){notices.clear();seen.clear();sentText.clear();inFlight.clear();extracted.clear();clearPending();}
+    if(changed){notices.clear();seen.clear();sentText.clear();inFlight.clear();provisional.clear();extracted.clear();clearPending();}
     if(seen.size>15000)for(const id of seen)if(idTime(id)<=seenBefore)seen.delete(id);
     while(extracted.size>15000)extracted.delete(extracted.values().next().value);
     // This sync acknowledges identity only. flush() owns version acknowledgments.

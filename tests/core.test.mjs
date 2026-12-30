@@ -166,3 +166,29 @@ test('unconfirmed capture candidates cannot remain invisible behind a healthy he
   const s=running();s.sourceHeartbeatAt=NOW;s.sourceMetrics={listFound:true,visibleRows:1,identifiedRows:1,oldestPendingMs:11000};
   const health=healthStatus(s,NOW+100);assert.equal(health.level,'warning');assert.match(health.note,/capture candidate/);
 });
+
+test('explicit provisional replacement proof prevents a second send after the original was submitted',()=>{
+  const s=running(),a=message({id:idAt(NOW+20,0),capture:{...evidence(idAt(NOW+20,0),'old-node'),idShape:'timestamp-only'}});
+  acceptMessage(s,a,NOW+100);s.queue[0].status='submitted';
+  const b=message({id:idAt(NOW+301,4207),aliasOf:a.id,capture:{...evidence(idAt(NOW+301,4207),'new-node'),
+    idShape:'snowflake',confirmationOf:a.id,replacedNodeKey:'old-node',replacementObserved:true}});
+  const r=acceptMessage(s,b,NOW+700);
+  assert.equal(r.reason,'duplicate-content');assert.equal(r.decision,'provisional-confirmation');
+  assert.equal(s.queue.length,1);
+});
+test('confirmation accepted before the provisional copy registers both IDs against future replay',()=>{
+  const s=running(),old=idAt(NOW+20,0),id=idAt(NOW+301,4207);
+  const b=message({id,aliasOf:old,capture:{...evidence(id,'new-node'),idShape:'snowflake',
+    confirmationOf:old,replacedNodeKey:'old-node',replacementObserved:true}});
+  assert.equal(acceptMessage(s,b,NOW+700).accepted,true);
+  assert.ok(s.seen.includes(old));
+  assert.equal(acceptMessage(JSON.parse(JSON.stringify(s)),message({id:old}),NOW+800).reason,'duplicate');
+});
+test('layout-only unidentified rows do not create an extraction alarm',()=>{
+  const s=running();s.sourceHeartbeatAt=NOW;
+  s.sourceMetrics={listFound:true,visibleRows:7,identifiedRows:5,textRows:4,extractedTextRows:4,
+    unidentifiedMessageRows:0,unclassifiedLayoutRows:2};
+  assert.equal(healthStatus(s,NOW+100).level,'ok');
+  s.sourceMetrics.unidentifiedMessageRows=1;
+  assert.equal(healthStatus(s,NOW+100).level,'warning');
+});

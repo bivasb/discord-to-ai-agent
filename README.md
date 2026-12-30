@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to one selected Muse, ChatGPT, Claude or Grok chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.3.3 release candidate · Four provider adapters · Chrome 120+ · MIT license**
+**0.3.4 release candidate · Four provider adapters · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -18,6 +18,15 @@ This open-source Chrome extension captures new text messages from a selected Dis
 This is the multi-provider release line for existing 0.3.x installations. Version 0.3.3 adds race-safe pending-text updates, incremental message-list capture, provisional-ID handling, structured diagnostic export, a visible health badge, and the picker expiry fix from 0.3.2. It retains the existing local storage format and the provider adapters. ChatGPT remains experimental and unreliable as described above.
 
 **166 automated tests pass.** Reload the existing unpacked extension, refresh Discord and the destination tab, reconnect, and start capture. Export your queue before any update.
+
+## 0.3.4 diagnostic follow-up
+
+- Warning badges distinguish missing message lists from unreadable message identities. Unclassified layout rows are reported separately and do not trigger the extraction warning by themselves.
+- Timestamp-only IDs use the normal fast capture path. When a later ID replaces that row with the same text and known author, the confirmation is correlated and is not sent twice.
+- Correlation requires an observed row replacement/removal; ID shape or text alone is insufficient. Confirmed IDs and correlated provisional IDs remain protected across reloads.
+- Expanded source metrics include bounded structural samples without row text, making future warning reports actionable.
+
+**177 automated tests pass.** A local source-to-worker regression verifies one delivery for the two-ID, unmarked-row sequence while delivering the first copy before confirmation arrives. This does not constitute live signed-in browser validation.
 
 ## How it works
 

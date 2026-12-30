@@ -178,6 +178,7 @@ function render(updateForm) {
     $('target-details').textContent = '';
   }
   $('health').textContent=state.health?.note||'';
+  $('source-details').textContent=state.sourceMetrics?JSON.stringify(state.sourceMetrics,null,2):'Waiting for source metrics.';
   const values = {mode:c.mode,metadata:c.includeMetadata,'input-selector':c.target.inputSelector,'send-selector':c.target.sendSelector};
   for (const [id,value] of Object.entries(values)) {
     if (dirty.has(id) || saving.get(id)) continue;

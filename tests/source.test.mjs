@@ -211,3 +211,44 @@ test('a failed outgoing post is excluded and records why it was excluded',async(
   await h.advance(100);assert.equal(h.captures.length,0);
   assert.equal(h.diagnostics[0].code,'transient_candidate_dropped');assert.equal(h.diagnostics[0].reason,'failed');h.dispose();
 });
+
+test('an unmarked timestamp-only ID is captured immediately and its later confirmation carries dedupe proof',async()=>{
+  const h=harness();await h.ready();
+  const original=idAt(1800000000000,0),confirmed=idAt(1800000000281,4207);
+  const row=h.push('One typed message','AlertBot',original);
+  // Real-world shape: div with data-list-item-id, but no row id or sending class.
+  row.tagName='DIV';row.id='';delete row.attributes.id;
+  await h.advance(281);assert.equal(h.captures.length,1);assert.ok(h.captures[0].at-1800000000000<=100);
+  row.remove();h.push('One typed message','AlertBot',confirmed);
+  await h.advance(2500);
+  assert.equal(h.captures.length,2);assert.equal(h.captures[1].id,confirmed);
+  assert.equal(h.captures[1].capture.confirmationOf,original);
+  assert.equal(h.captures[1].capture.replacementObserved,true);
+  assert.ok(h.diagnostics.some(x=>x.code==='confirmation_correlated'));h.dispose();
+});
+test('ID shape alone never merges two still-mounted legitimate posts',async()=>{
+  const h=harness();await h.ready();
+  h.push('Same text','AlertBot',idAt(1800000000000,0));await h.advance(281);
+  h.push('Same text','AlertBot',idAt(1800000000281,11));await h.advance(2000);
+  assert.equal(h.captures.length,2);
+  assert.equal(h.diagnostics.some(x=>x.code==='confirmation_correlated'),false);h.dispose();
+});
+test('late confirmed replacement carries alias evidence when the provisional record was already captured',async()=>{
+  const h=harness();await h.ready();const original=idAt(1800000000000,0);
+  const row=h.push('One post','AlertBot',original);await h.advance(2000);
+  assert.equal(h.captures.length,1);row.remove();
+  h.push('One post','AlertBot',idAt(1800000002000,12));await h.advance(100);
+  assert.equal(h.captures.length,2);assert.equal(h.captures[1].aliasOf,original);
+  assert.equal(h.captures[1].capture.replacementObserved,true);h.dispose();
+});
+test('an unknown author cannot establish a cross-row provisional identity',async()=>{
+  const h=harness();await h.ready();const row=h.push('Same text','',idAt(1800000000000,0));
+  await h.advance(281);row.remove();h.push('Same text','',idAt(1800000000281,11));await h.advance(100);
+  assert.equal(h.captures[0].capture.confirmationOf,undefined);
+  assert.equal(h.diagnostics.some(x=>x.code==='confirmation_correlated'),false);h.dispose();
+});
+test('timestamp-only IDs do not add a confirmation wait to the delivery path',async()=>{
+  const h=harness();await h.ready();h.push('One post','AlertBot',idAt(1800000000000,0));
+  await h.advance(90);assert.equal(h.captures.length,0);
+  await h.advance(1);assert.equal(h.captures.length,1);assert.equal(h.captures[0].at-1800000000000,91);h.dispose();
+});

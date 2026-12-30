@@ -1,6 +1,6 @@
 {
   "name": "muse-discord-comms",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "Local Discord text to Muse, ChatGPT, Claude or Grok browser relay",
   "scripts": {

@@ -1,6 +1,6 @@
 # Discord to AI Agent — Technical guide
 
-Version 0.3.3 release candidate. One local Chrome extension forwards new Discord text to a selected existing Muse, ChatGPT, Claude or Grok conversation. No separate extension, API key, OCR or relay server is required. See the [installation and provider URL guide](../README.md).
+Version 0.3.4 release candidate. One local Chrome extension forwards new Discord text to a selected existing Muse, ChatGPT, Claude or Grok conversation. No separate extension, API key, OCR or relay server is required. See the [installation and provider URL guide](../README.md).
 
 ## Upgrade in place
 
@@ -99,3 +99,10 @@ New events distinguish:
 - **capture_saved/updated** and **delivery_started/result**: persistence and delivery decisions.
 
 The lifecycle behavior is verified with local fixtures. The original screenshot does not contain the DOM evidence needed to establish which transition occurred in that live session. The new diagnostics are designed to make a recurrence identifiable. Live signed-in Muse/Discord validation remains pending.
+
+
+## Latency and identity follow-up
+
+The first readable message retains the 75 ms settle window plus the short batching interval. No additional confirmation wait was added. Timestamp-only IDs are treated as a possible provisional shape, not as proof. For up to 30 seconds, a later ID can be associated only when the previous row was removed or rekeyed and text, known author, and chronological timing agree. Candidates are paired once, so separate repeated posts cannot reuse an already consumed provisional identity. The worker records confirmed aliases and prevents a second queue item or delivery.
+
+Warning metrics separate unclassified layout rows from anchors or canonical rows with unreadable identity. Structural samples contain tag, role, IDs and bounded CSS class names, never the row's text. The popup exposes these source metrics under Capture diagnostics. Layout-only differences are informational; missing lists and unreadable message evidence still warn. As before, genuinely ambiguous identities can require review.

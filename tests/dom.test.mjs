@@ -135,3 +135,21 @@ test('caption and image extraction exclude attachments and use grouped author',(
   const list=new Element('ol',{},[row1,row2]);
   const dom=load(list);assert.equal(dom.extract(row2).author,'Alice');assert.equal(dom.extract(row2).text,'Caption');
 });
+
+test('layout rows are reported separately from unreadable message anchors without exporting text',()=>{
+  const list=new Element('ol',{'aria-label':'Channel messages'},[
+    discordRow(idAt(stamp,1),'Text','Alice'),
+    new Element('li',{class:'divider_test'},['Private date header']),
+    new Element('li',{class:'spacer_test'},['Private layout text'])]);
+  const dom=load(list),m=dom.messageMetrics(list);
+  assert.equal(m.visibleRows,3);assert.equal(m.identifiedRows,1);
+  assert.equal(m.unidentifiedMessageRows,0);assert.equal(m.unclassifiedLayoutRows,2);
+  assert.equal(m.unidentifiedSamples.length,2);
+  assert.ok(!JSON.stringify(m).includes('Private'));
+});
+test('a malformed canonical message row still triggers a specific health metric',()=>{
+  const row=discordRow(idAt(stamp,1),'Text');row.attributes['data-list-item-id']='chat-messages___'+idAt(stamp,2);
+  const list=new Element('ol',{'aria-label':'Channel messages'},[row]),m=load(list).messageMetrics(list);
+  assert.ok(m.unidentifiedMessageRows>0);
+  assert.ok(m.unidentifiedSamples.some(x=>x.messageEvidence));
+});
