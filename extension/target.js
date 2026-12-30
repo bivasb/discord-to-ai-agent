@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__mdcTarget === '0.2.5') return;
-  globalThis.__mdcTarget = '0.2.5';
+  if (globalThis.__mdcTarget === '0.2.6') return;
+  globalThis.__mdcTarget = '0.2.6';
   const dom = globalThis.__mdcDom;
   const receipts = new Map();
   function record(id,result) {
@@ -13,11 +13,11 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function deliver(message) {
-    if (message.version !== '0.2.5') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
+    if (message.version !== '0.2.6') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
     const receipt = receipts.get(message.id);
     if (typeof message.attemptId !== 'string' || !message.attemptId) return {status:'blocked',note:'Missing durable delivery reservation. Reload the extension.'};
     const journal = async (phase, details={}) => {
-      const reply=await chrome.runtime.sendMessage({type:'DELIVERY_RECEIPT',version:'0.2.5',id:message.id,attemptId:message.attemptId,phase,...details});
+      const reply=await chrome.runtime.sendMessage({type:'DELIVERY_RECEIPT',version:'0.2.6',id:message.id,attemptId:message.attemptId,phase,...details});
       if(!reply?.ok)throw new Error(reply?.error||'Cannot persist delivery receipt; no unverified Send is allowed.');
     };
     if (receipt && !(receipt.status === 'staged' && message.resumeStaged)) return receipt;
@@ -273,7 +273,7 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === 'TARGET_PING') {
-      sendResponse({version:'0.2.5'});
+      sendResponse({version:'0.2.6'});
     }
     if (message.type === 'TARGET_INSPECT') {
       try { sendResponse({ok:true, diagnostic:inspect(message.target)}); }

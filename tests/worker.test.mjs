@@ -238,7 +238,7 @@ test('simultaneous requests for one Discord ID produce exactly one durable item'
 });
 test('upgrade repairs old pending aliases of submitted messages, preserving mode and distinct backlog',async()=>{
   const state=initialState();state.version=1;state.config.mode='send';state.config.enabled=true;
-  const now=Date.now();const row=(seq,text,status,author='Unknown author')=>({id:idAt(now,seq),sourceUrl,createdAt:now,capturedAt:now,text,status,author,note:''});
+  const now=Date.now();const row=(seq,text,status,author='Unknown author')=>({id:idAt(now,seq),sourceUrl,createdAt:now,capturedAt:now,text,status,author,note:'',capture:{nodeKey:'legacy-node'},...(text==='Same text'&&status==='pending'?{aliasOf:idAt(now,2)}:{})});
   state.queue=[row(1,'Same text','pending'),row(2,'Same text','submitted','Alice'),row(3,'Same text','pending'),row(4,'New text','pending'),row(5,'Uncertain','dispatching')];
   const h=await harness({museDiscordComms:state});const upgraded=await h.state();
   assert.equal(upgraded.version,2);assert.equal(upgraded.config.mode,'send');assert.equal(upgraded.config.enabled,false);
@@ -324,7 +324,7 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
     const real=discordRow(idAt(now,1),'Alert one','Alice');
     const wrapper=discordRow(idAt(now,2),null,'');wrapper.append(real);
     const clone=discordRow(idAt(now,1),'Alert one','Alice');
-    const alias=discordRow(idAt(now,3),'Alert one','');
+    const alias=discordRow(idAt(now,3),'Alert one','');alias.attributes.class='message isSending_test';
     const fresh=discordRow(idAt(now,4),'Alert two','Alice');
     mutate(wrapper,clone,alias,fresh);
     const deadline=Date.now()+3000;
@@ -335,7 +335,7 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
     const state=await h.state();
     assert.equal(state.queue.length,2);
     assert.equal(state.queue.every(x=>x.status==='submitted'),true);
-    assert.equal(state.duplicatesSuppressed,1);
+    assert.equal(state.duplicatesSuppressed,0);
     // Re-render existing rows and mutate an already captured message.
     mutate(discordRow(idAt(now,1),'Edited alert','Alice'),discordRow(idAt(now,4),'Alert two','Alice'));
     await new Promise(resolve=>setTimeout(resolve,450));
@@ -566,4 +566,34 @@ test('healthy same-version split state does not unnecessarily pause capture or h
   assert.equal(loaded.queue[0].status,'pending');
   assert.equal(loaded.queue[1].status,'submitted');
   assert.equal(loaded.queue[0].text,s.queue[0].text);
+});
+
+test('capture diagnostics identify the tab, row, body, decision and exact message ID without chat text',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const epoch=(await h.state()).session.epoch,id=idAt(Date.now(),11);
+  await h.command({type:'CAPTURE',id,text:'Private message text',author:'Test',epoch,
+    capture:{rowId:'chat-messages-'+id,bodyIds:['message-content-'+id],nodeKey:'node',state:'settled'}},h.source);
+  const entry=(await h.state()).activity.find(x=>x.code==='capture_saved');
+  assert.equal(entry.details.id,id);assert.equal(entry.details.tabId,1);
+  assert.equal(entry.details.capture.rowId,'chat-messages-'+id);
+  assert.equal(entry.details.decision,'new-id');assert.ok(!JSON.stringify(entry).includes('Private message text'));
+});
+test('diagnostic events are accepted only from the connected source and use the allowed event schema',async()=>{
+  const h=await harness();await h.connect();
+  const event={type:'SOURCE_DIAGNOSTIC',code:'row_id_changed',id:'123',otherId:'456',text:'Secret',
+    capture:{nodeKey:'n',text:'Secret',rowId:'row'}};
+  assert.equal((await h.request(event)).ok,false);
+  await h.command(event,h.source);
+  const entry=(await h.state()).activity.find(x=>x.code==='row_id_changed');
+  assert.ok(entry);assert.equal(entry.details.otherId,'456');assert.ok(!JSON.stringify(entry).includes('Secret'));
+});
+
+test('a failed pending text update remains durable-retryable after capture provenance is added',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const first=await h.capture('Fragment');const epoch=(await h.state()).session.epoch;
+  const payload={type:'CAPTURE',id:first.id,text:'Complete text',author:'Test',epoch,capture:{nodeKey:'same'}};
+  h.failNextSave();assert.equal((await h.request(payload,h.source)).ok,false);
+  assert.equal((await h.state()).queue[0].text,'Fragment');
+  assert.equal((await h.command(payload,h.source)).result.updated,true);
+  assert.equal((await h.state()).queue[0].text,'Complete text');
 });

@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.2.5';
+  const VERSION = '0.2.6';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
@@ -13,6 +13,29 @@
   // handed over again so the queued copy can be updated.
   const sentText=new Map(),inFlight=new Map();
   const fingerprint=item=>JSON.stringify([item.text,item.author||'']);
+  const nodes=new WeakMap(),run=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+  let nodeSequence=0;
+  const notices=new Set();
+  function emit(code,id,details={}){
+    const key=code+':'+id+':'+(details.otherId||'');
+    if(notices.has(key))return;
+    notices.add(key);if(notices.size>2000)notices.delete(notices.values().next().value);
+    request({type:'SOURCE_DIAGNOSTIC',version:VERSION,code,id,...details}).catch(()=>{});
+  }
+  function annotate(item,row){
+    let previous=nodes.get(row);
+    const capture={...dom.captureInfo(row),nodeKey:previous?.nodeKey||run+':'+(++nodeSequence),textLength:item.text.length};
+    if(previous&&previous.id!==item.id){
+      const old=pending.get(previous.id);
+      if(old?.row===row){clearTimeout(old.timer);pending.delete(previous.id);}
+      emit('row_id_changed',item.id,{otherId:previous.id,capture,otherCapture:previous.capture});
+      if(previous.capture.state==='sending'&&previous.key===fingerprint(item)&&Math.abs(idTime(previous.id)-idTime(item.id))<=2000)
+        item.aliasOf=previous.id;
+    }else if(previous?.aliasOf)item.aliasOf=previous.aliasOf;
+    item.capture=capture;
+    nodes.set(row,{id:item.id,key:fingerprint(item),nodeKey:capture.nodeKey,capture,aliasOf:item.aliasOf});
+    return item;
+  }
   const request=payload=>chrome.runtime.sendMessage(payload);
   const currentPage=()=>config?.source?.url===location.href;
   const idTime=id=>Number((BigInt(id)>>22n)+1420070400000n);
@@ -29,6 +52,27 @@
   async function flush(id) {
     const entry=pending.get(id);
     if(!entry||inFlight.has(id)||!config?.enabled||!currentPage()||disposed)return;
+    if(entry.row?.isConnected){
+      const liveId=dom.rowIdentity(entry.row);
+      if(!liveId){entry.timer=setTimeout(()=>flush(id),500);return;}
+      if(liveId!==entry.item.id){
+        pending.delete(id);
+        const live=dom.extract(entry.row);
+        if(live)remember(live,entry.row);
+        return;
+      }
+    }
+    const liveCapture=entry.row?.isConnected?dom.captureInfo(entry.row):entry.item.capture;
+    if(liveCapture?.state==='sending'||liveCapture?.state==='failed'){
+      if(!entry.row?.isConnected||liveCapture.state==='failed'){
+        pending.delete(id);emit('transient_candidate_dropped',id,{capture:entry.item.capture,reason:liveCapture.state});
+      }else{
+        emit('transient_candidate_waiting',id,{capture:entry.item.capture,reason:'sending'});
+        entry.timer=setTimeout(()=>flush(id),500);
+      }
+      return;
+    }
+    entry.item.capture={...entry.item.capture,...liveCapture,detached:!entry.row?.isConnected};
     const capturedEpoch=epoch;
     // Keep the acknowledged version separate from the latest observed version.
     // DOM changes during an await can replace pending without touching this request.
@@ -64,6 +108,7 @@
     }
   }
   function remember(item,row) {
+    item=annotate(item,row);
     if(item.text)extracted.add(item.id);
     if(!config?.enabled||!currentPage()||idTime(item.id)<startedAt-1000||idTime(item.id)<=seenBefore)return;
     const old=pending.get(item.id),flight=inFlight.get(item.id),key=fingerprint(item);
@@ -147,7 +192,7 @@
       }
       if(dirtyRows.size)queueRows();
     });
-    observer.observe(list,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['id','data-list-item-id','data-message-id']});
+    observer.observe(list,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['id','data-list-item-id','data-message-id','class','aria-busy']});
     watching=true;scan();
   }
   function apply(state){
@@ -155,7 +200,7 @@
     const changed=epoch!==state.session.epoch;
     config=state.config;epoch=state.session.epoch;startedAt=state.session.startedAt;revision=state.revision;
     seenBefore=state.seenBefore||0;
-    if(changed){seen.clear();sentText.clear();inFlight.clear();extracted.clear();clearPending();}
+    if(changed){notices.clear();seen.clear();sentText.clear();inFlight.clear();extracted.clear();clearPending();}
     if(seen.size>15000)for(const id of seen)if(idTime(id)<=seenBefore)seen.delete(id);
     while(extracted.size>15000)extracted.delete(extracted.values().next().value);
     // This sync acknowledges identity only. flush() owns version acknowledgments.
@@ -176,6 +221,9 @@
     polling=true;
     try{
       const root=dom.messageList(),metrics=dom.messageMetrics(root,extracted);
+      const waiting=[...pending.values(),...[...inFlight.values()].map(x=>x.entry)];
+      metrics.pendingCandidates=waiting.length;
+      metrics.oldestPendingMs=waiting.length?Date.now()-Math.min(...waiting.map(x=>x.firstAt)):0;
       const reply=await request({type:'SOURCE_HEARTBEAT',version:VERSION,url:location.href,hasMessageList:metrics.listFound,metrics,epoch,seenCursor});
       if(reply?.ok&&reply.state){
         apply(reply.state);

@@ -8,7 +8,7 @@ export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.5";
+export const VERSION = "0.2.6";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
@@ -77,9 +77,35 @@ export function cleanText(text) {
     .replace(/[ \t]+\n/g, '\n').replace(/\n{4,}/g, '\n\n\n').trim();
 }
 
-export function addActivity(state, text, level = 'info') {
-  state.activity.unshift({at: Date.now(), text, level});
-  state.activity = state.activity.slice(0, 50);
+export function captureEvidence(value) {
+  if(!value||typeof value!=='object')return null;
+  const out={};
+  for(const key of ['rowId','listItemId','nodeKey','state','tag','strategy','authorMethod'])
+    if(typeof value[key]==='string')out[key]=value[key].slice(0,180);
+  out.bodyIds=Array.isArray(value.bodyIds)?value.bodyIds.filter(x=>typeof x==='string').slice(0,4).map(x=>x.slice(0,180)):[];
+  out.detached=value.detached===true;
+  if(Number.isInteger(value.textLength))out.textLength=Math.max(0,Math.min(MAX_TEXT+1,value.textLength));
+  return out;
+}
+export function addActivity(state, text, level = 'info', event={}) {
+  const details={};
+  for(const key of ['id','otherId','reason','decision','attemptId','status','mode','error'])
+    if(typeof event[key]==='string')details[key]=event[key].slice(0,240);
+  for(const key of ['deltaMs','tabId','textLength','latencyMs'])
+    if(Number.isFinite(event[key]))details[key]=event[key];
+  for(const key of ['capture','otherCapture'])if(event[key])details[key]=captureEvidence(event[key]);
+  state.eventSerial=(state.eventSerial||0)+1;
+  state.activity.unshift({at:Date.now(),seq:state.eventSerial,text,level,
+    code:typeof event.code==='string'?event.code.slice(0,80):'activity',details});
+  state.activity=state.activity.slice(0,200);
+}
+function provenAlias(a,b) {
+  return b.aliasOf===a.id && a.capture?.nodeKey && b.capture?.nodeKey===a.capture.nodeKey && duplicateContent(a,b);
+}
+function independentRows(a,b) {
+  const stable=x=>x.capture?.state==='settled'&&!x.capture.detached
+    && x.capture.bodyIds?.includes('message-content-'+x.id);
+  return stable(a)&&stable(b)&&a.capture.nodeKey&&b.capture.nodeKey&&a.capture.nodeKey!==b.capture.nodeKey;
 }
 
 // The snowflake is authoritative. A short secondary text check catches
@@ -135,7 +161,7 @@ export function repairQueue(state) {
   for (const item of state.queue) {
     rememberId(state, item.id);
     if (item.status !== 'pending') continue;
-    const prior = retained.find(x => duplicateContent(x,item));
+    const prior = retained.find(x => provenAlias(x,item));
     if (prior) {
       item.status = 'skipped';
       item.note = `Duplicate of ${prior.id}; suppressed during queue repair.`;
@@ -204,6 +230,7 @@ export function acceptMessage(state, raw, now = Date.now()) {
     waiting.text = text;
     waiting.author = author;
     waiting.capturedAt = now;
+    if(raw.capture)waiting.capture=captureEvidence(raw.capture);
     if (matchesFilter({text,author},state.config)) delete waiting.filteredOut; else waiting.filteredOut = true;
     state.queue[waitingIndex] = waiting;
     return {accepted: true, updated: true, message: waiting};
@@ -218,11 +245,22 @@ export function acceptMessage(state, raw, now = Date.now()) {
   // name can change, and a discarded post cannot be recovered. A non-matching
   // message is flagged for review in the queue instead.
   if (!matchesFilter(message,state.config)) message.filteredOut = true;
-  const alias = state.queue.find(item => !item.note?.startsWith('Duplicate of ') && duplicateContent(item, message));
-  if (alias) {
-    rememberId(state, id);
+  if(raw.capture)message.capture=captureEvidence(raw.capture);
+  if(typeof raw.aliasOf==='string')message.aliasOf=raw.aliasOf;
+  const similar=state.queue.find(item=>!item.note?.startsWith('Duplicate of ')&&duplicateContent(item,message));
+  const alias=state.queue.find(item=>provenAlias(item,message));
+  if(alias){
+    rememberId(state,id);
     state.duplicatesSuppressed++;
-    return {accepted:false, reason:'duplicate-content', duplicateOf:alias.id};
+    return {accepted:false,reason:'duplicate-content',duplicateOf:alias.id,
+      decision:'same-row-id-transition',otherCapture:alias.capture,deltaMs:createdAt-alias.createdAt};
+  }
+  if(similar&&!independentRows(similar,message)){
+    // Text similarity alone cannot prove identity. Keep the candidate visible
+    // instead of silently losing a real repeated post or risking a second send.
+    message.status='review';
+    message.note='Same text under a different ID; identity is unverified. Check Discord and the destination before retrying.';
+    message.similarTo=similar.id;
   }
   const unfinished = state.queue.filter(x => !['submitted', 'skipped'].includes(x.status));
   if (unfinished.length >= MAX_QUEUE) return {accepted:false, reason:'queue-full'};
@@ -230,7 +268,7 @@ export function acceptMessage(state, raw, now = Date.now()) {
   rememberId(state, id);
   pruneQueue(state);
   state.lastCaptureAt = now;
-  return {accepted: true, message};
+  return {accepted: true, message,similarTo:similar?.id,otherCapture:similar?.capture,deltaMs:similar?createdAt-similar.createdAt:undefined,decision:similar?(message.status==='review'?'ambiguous-repeat-held':'distinct-rows-preserved'):'new-id'};
 }
 
 export function formatMessage(item, includeMetadata) {
@@ -280,6 +318,7 @@ export function healthStatus(state, now=Date.now(), tabs={}) {
   if(tabs.source===false)return {level:'error',label:'!',note:'Discord tab is closed, discarded, frozen, or on another channel.'};
   if(now-since>10000)return {level:'error',label:'!',note:'Discord heartbeat stale (>10 seconds). Open the selected channel.'};
   const metrics=state.sourceMetrics;
+  if(metrics?.oldestPendingMs>10000)return {level:'warning',label:'!',note:'A capture candidate has been waiting over 10 seconds; inspect capture diagnostics.'};
   if(metrics && (!metrics.listFound || metrics.visibleRows>metrics.identifiedRows)){
     return {level:'warning',label:'!',note:'Discord extraction degraded: message list missing or unidentified rows.'};
   }

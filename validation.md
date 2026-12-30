@@ -1,3 +1,13 @@
+# Capture identity and diagnostics audit: 0.2.6
+
+- 177 automated Node tests pass; version consistency and syntax checks pass.
+- Coverage includes provisional-to-confirmed ID changes in one row, replacement of a sending row, unmarked rekeys before capture, failed outgoing posts, same-ID rerenders, legitimate rapid repeated text, ambiguous matches, diagnostic authorization/redaction/retention and pending-update persistence failure.
+- Tests exercise the actual source, extractor, core and background worker using local DOM/IPC fixtures. Existing microphone safety and queue recovery checks remain.
+- The live screenshot's exact DOM cause is not established. Browser smoke cannot launch because Chromium is unavailable in this environment; live signed-in compatibility remains pending.
+- Separate confirmed rows are preserved; ambiguous matches are held for review. Existing completed or skipped records are not requeued.
+
+---
+
 # P1 regression audit: 0.2.5
 
 - 163 automated tests pass: the 146 tests in reviewed v0.2.4 plus 17 new regression tests.

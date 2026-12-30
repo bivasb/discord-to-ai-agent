@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.2.5 release candidate · Muse integration · Chrome 120+ · MIT license**
+**0.2.6 release candidate · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -20,7 +20,17 @@ Watch it work end to end. A message posts in Discord on the left, and the extens
 - [Watch the 72 second demo on X](https://x.com/asknaksha/status/2136237925121871967)
 - [Watch the recording here on GitHub](assets/demo.mp4)
 
-## What's fixed in 0.2.5
+## What's fixed in 0.2.6
+
+- Capture handles provisional sending rows and same-row ID changes before forwarding.
+- Identical text in distinct confirmed posts no longer causes silent suppression.
+- Ambiguous matches remain visible for review.
+- Structured diagnostics and a separate diagnostic export identify capture and delivery decisions.
+- The P1 protections from 0.2.5 remain in place.
+
+**177 automated tests pass.** Live signed-in browser validation remains pending.
+
+## Earlier P1 fixes (0.2.5)
 
 - Recovery preserves surviving split-storage sections even when metadata is missing.
 - Incomplete delivery history pauses capture and holds unfinished records for manual review. A submitted journal receipt resolves completion only when the attempt and destination match.
@@ -124,3 +134,21 @@ Captured messages and queue data are stored locally in Chrome. Forwarding shares
 
 Try the extension with a test channel. Open an issue with feedback, compatibility requests or ideas for new workflows. If you find it useful, star the repository.
 
+
+## Capture identity and diagnostics
+
+The source waits while a row carries a sending/pending marker, ignores failed outgoing rows, and cancels a queued identity when that same DOM row changes ID before capture. Same-ID re-renders are ignored. Independent confirmed message rows retain their own identity even if their text is identical.
+
+A text match under different IDs is not sufficient proof of duplication. Explicit same-row sending-to-confirmed transitions can be coalesced. If the remaining evidence is ambiguous, the candidate is kept in review rather than silently discarded or automatically sent again. Review can hold subsequent delivery; check the source and destination before retrying or completing such an item. Existing skipped records are not resurrected.
+
+Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events and health counts. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
+
+New events distinguish:
+- **row_id_changed**: one observed DOM row changed identity.
+- **transient_candidate_waiting/dropped**: sending or failed outgoing state.
+- **same_id_ignored**: an already known message ID.
+- **identity_alias_coalesced**: explicit identity relation, not text alone.
+- **ambiguous_repeat_held**: insufficient evidence; candidate retained for review.
+- **capture_saved/updated** and **delivery_started/result**: persistence and delivery decisions.
+
+The lifecycle behavior is verified with local fixtures. The original screenshot does not contain the DOM evidence needed to establish which transition occurred in that live session. The new diagnostics are designed to make a recurrence identifiable. Live signed-in Muse/Discord validation remains pending.

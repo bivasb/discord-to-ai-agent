@@ -1,6 +1,6 @@
 # Discord Automation for Muse
 
-Version 0.2.5 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
+Version 0.2.6 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
 
 The extension reads Discord's page elements and operates Muse's chat composer. It uses no OCR, AI model, relay server, Discord account token, or trading API. Capturing and queuing happen on your computer. Clicking Send transmits the selected message text to Muse through your signed-in browser session.
 
@@ -62,7 +62,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 - Waits when a recognizable Stop response control is present or the composer already contains a draft.
 - Leaves uncertain deliveries for manual review instead of automatically sending them again.
 
-## Update an existing installation to 0.2.5
+## Update an existing installation to 0.2.6
 
 1. Replace the project files in the same folder you originally loaded. Keep the folder path unchanged.
 2. In `chrome://extensions`, click **Reload** on the existing extension. Do not remove it or load a second copy; the existing extension's local queue should remain attached to that installation.
@@ -79,7 +79,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 
 Settings updates now write only the changed field. A second open controls window, a connection check, or a manual Send action cannot resave an old mode or overwrite unrelated selectors. The queue reservation is durable, but Muse delivery runs outside the state transaction, so capture continues even when Muse is busy or slow. If the composer clears after a send, the next item is attempted automatically.
 
-The secondary duplicate policy suppresses **identical normalized text in the same channel, from the same or an unknown author, with Discord timestamps within two seconds**. Posts from distinct known authors and repeats farther apart remain separate. This intentionally favors avoiding duplicate forwarding: a legitimate rapid repeat with identical text may be suppressed. The controls show the cumulative duplicate suppression count.
+The current identity policy is described in Capture identity and diagnostics below. Equal text alone does not suppress a different message ID.
 
 Version 0.1.2 also corrects draft detection for empty rich-text editors. It reads the actual editable content, ignores recognized Slate/Lexical placeholder nodes and invisible editor sentinels, and resolves a selected wrapper or paragraph to the actual editing root. It preserves real draft text, media, mentions, language-significant joiners, and paragraph breaks.
 
@@ -262,3 +262,21 @@ The source tracks the acknowledged text/author fingerprint separately from the n
 Pending queue updates replace a copied item in the candidate queue. The live state is published only after its storage write succeeds, so a quota failure cannot leave an unsaved edit looking like a duplicate on retry.
 
 The P2 editor fallback issue and flag-only filter behavior identified in review remain outside this P1 patch. Filter mismatches can still be automatically forwarded in automatic-send mode; the flag is informational. Live browser validation is still required.
+
+## Capture identity and diagnostics
+
+The source waits while a row carries a sending/pending marker, ignores failed outgoing rows, and cancels a queued identity when that same DOM row changes ID before capture. Same-ID re-renders are ignored. Independent confirmed message rows retain their own identity even if their text is identical.
+
+A text match under different IDs is not sufficient proof of duplication. Explicit same-row sending-to-confirmed transitions can be coalesced. If the remaining evidence is ambiguous, the candidate is kept in review rather than silently discarded or automatically sent again. Review can hold subsequent delivery; check the source and destination before retrying or completing such an item. Existing skipped records are not resurrected.
+
+Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events and health counts. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
+
+New events distinguish:
+- **row_id_changed**: one observed DOM row changed identity.
+- **transient_candidate_waiting/dropped**: sending or failed outgoing state.
+- **same_id_ignored**: an already known message ID.
+- **identity_alias_coalesced**: explicit identity relation, not text alone.
+- **ambiguous_repeat_held**: insufficient evidence; candidate retained for review.
+- **capture_saved/updated** and **delivery_started/result**: persistence and delivery decisions.
+
+The lifecycle behavior is verified with local fixtures. The original screenshot does not contain the DOM evidence needed to establish which transition occurred in that live session. The new diagnostics are designed to make a recurrence identifiable. Live signed-in Muse/Discord validation remains pending.

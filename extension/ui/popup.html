@@ -5,7 +5,7 @@
   <title>Discord to AI Agent</title><link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.5</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
+  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.6</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
   <aside id="delivery-banner" role="status" aria-live="polite"><strong id="delivery-title">Loading delivery settings…</strong><p id="delivery-detail"></p></aside>
   <main>
     <section>
@@ -30,7 +30,7 @@
     </section>
     <section>
       <h2>3. Capture new messages</h2>
-      <p>Keep the selected Discord channel at its newest messages. Existing posts and image-only posts are excluded. An edit or a late fragment updates a message that is still waiting in the queue. Identical text from the same or an unknown author within two seconds is suppressed.</p>
+      <p>Keep the selected Discord channel at its newest messages. Existing posts and image-only posts are excluded. An edit or a late fragment updates a message that is still waiting in the queue. Re-renders of the same ID are ignored. Separate confirmed posts remain separate. An ambiguous identity match is held for review.</p>
       <div class="buttons"><button id="start">Start capture</button><button id="pause" class="secondary">Pause</button></div>
       <p id="status" role="status">Loading…</p><p id="heartbeat" class="muted"></p>
       <p id="health" class="diagnostic" role="status"></p>
@@ -47,12 +47,12 @@
     </section>
     <section>
       <div class="section-heading"><h2>Saved queue</h2><span id="counts" class="muted"></span></div>
-      <div class="buttons"><button id="fill-next" class="secondary">Fill next</button><button id="send-next">Send next</button><button id="repair-queue" class="secondary">Repair duplicates</button><button id="skip-pending" class="secondary">Skip pending backlog</button><button id="export" class="secondary">Export queue</button></div>
+      <div class="buttons"><button id="fill-next" class="secondary">Fill next</button><button id="send-next">Send next</button><button id="repair-queue" class="secondary">Repair duplicates</button><button id="skip-pending" class="secondary">Skip pending backlog</button><button id="export-diagnostics" class="secondary">Export diagnostics</button><button id="export" class="secondary">Export queue</button></div>
       <p id="last-delivery" class="diagnostic" role="status" aria-live="polite"></p>
       <p class="muted">Fill next and Send next work while capture is paused. “Submitted” means the composer cleared after Send, not a server receipt.</p>
       <div id="queue"></div>
     </section>
-    <details class="activity"><summary>Recent activity</summary><ol id="activity"></ol></details>
+    <details class="activity"><summary>Recent activity and diagnostics</summary><p class="muted">Diagnostics include IDs and timestamps, but exclude message text. Expand an event for capture evidence.</p><ol id="activity"></ol></details>
     <p id="notice" role="alert"></p>
   </main>
   <footer>No OCR, AI model, broker connection, or tracking. Sending a message shares its text with Muse.</footer>

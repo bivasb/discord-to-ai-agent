@@ -244,6 +244,7 @@ def main():
                 before_sends = target.locator('.received').count()
                 canonical = post('Duplicate audit: one text, two IDs.')
                 alias = post('Duplicate audit: one text, two IDs.')
+                source.evaluate("""id => { const row=document.querySelector('[id$="-'+id+'"]'); row.classList.add("isSending_test"); }""", alias)
                 source.evaluate("""id => {
                     const row = document.querySelector('[id$="-'+id+'"]');
                     const wrapper = document.createElement('li');
@@ -256,12 +257,12 @@ def main():
                 item_status(canonical,'pending')
                 controls.wait_for_timeout(600)
                 assert len(state()['queue']) == before + 1, state()['queue']
-                assert state()['duplicatesSuppressed'] >= 1
+                assert state()['duplicatesSuppressed'] == 0
                 assert all(x['id'] != alias for x in state()['queue'])
                 config('send')
                 item_status(canonical,'submitted')
                 assert target.locator('.received').count() == before_sends + 1
-                check('nested rows and distinct-ID text aliases result in exactly one send')
+                check('nested clones and a provisional sending row result in exactly one send')
 
                 assert target.evaluate('window.mockMuse.audioStarts') == 0
                 check('shared microphone/Send control never entered simulated audio mode')

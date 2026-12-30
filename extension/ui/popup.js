@@ -167,7 +167,11 @@ function render(updateForm) {
   $('queue').replaceChildren(fragment);
   const activity = document.createDocumentFragment();
   for (const entry of state.activity.slice(0, 15)) {
-    const li = document.createElement('li'); li.textContent = `${new Date(entry.at).toLocaleTimeString()} · ${entry.text}`; activity.append(li);
+    const li=document.createElement('li'),details=document.createElement('details'),summary=document.createElement('summary');
+    summary.textContent=new Date(entry.at).toLocaleTimeString()+' · '+(entry.seq?'#'+entry.seq+' ':'')+(entry.code&&entry.code!=='activity'?'['+entry.code+'] ':'')+entry.text;
+    details.append(summary);
+    if(entry.details&&Object.keys(entry.details).length){const pre=document.createElement('pre');pre.textContent=JSON.stringify(entry.details,null,2);details.append(pre);}
+    li.append(details);activity.append(li);
   }
   $('activity').replaceChildren(activity);
 }
@@ -227,6 +231,15 @@ $('skip-pending').addEventListener('click', () => run(async () => {
   const {count} = await request({type:'SKIP_PENDING'});
   notice(`Skipped ${count} pending message(s). New posts can still be captured.`);
 }));
+$('export-diagnostics').addEventListener('click',()=>{
+  const data={schema:1,exportedAt:new Date().toISOString(),extensionVersion:state.extensionVersion,
+    sourceStatus:state.sourceStatus,sourceHeartbeatAt:state.sourceHeartbeatAt,
+    sourceMetrics:state.sourceMetrics||null,counts:{queued:state.queue.length,coalesced:state.duplicatesSuppressed||0},
+    events:state.activity};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='discord-relay-diagnostics.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
 $('export').addEventListener('click', () => {
   const data = {exportedAt:new Date().toISOString(), queue:state.queue};
   const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:'application/json'}));

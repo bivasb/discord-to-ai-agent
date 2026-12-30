@@ -10,7 +10,7 @@ const url='https://discord.com/channels/123/456';
 function harness(filter={}){
   let now=1800000000000, serial=0,listener,heartbeat,observer,scanCount=0;
   let captureGate=null,captureReply=null;
-  const timers=new Map(),captures=[],observed=[];
+  const timers=new Map(),captures=[],observed=[],diagnostics=[];
   const list=new Element('ol',{'aria-label':'Channel messages'});
   const state={config:{enabled:true,source:{url},...filter},session:{epoch:'session',startedAt:now,baseline:[]},seen:[],seenBefore:0,seenCursor:0,revision:1};
   class Clock extends Date{static now(){return now;}}
@@ -24,6 +24,7 @@ function harness(filter={}){
     clearTimeout:id=>timers.delete(id),setInterval:fn=>{heartbeat=fn;return 1;},clearInterval:()=>{},
     chrome:{runtime:{id:'test',sendMessage:async message=>{
       if(message.type==='SOURCE_HEARTBEAT')return {ok:true,state};
+      if(message.type==='SOURCE_DIAGNOSTIC'){diagnostics.push(message);return {ok:true};}
       captures.push({at:now,...message});if(captureGate)await captureGate;
       return captureReply ? captureReply(message) : {ok:true,result:{accepted:true}};
     },onMessage:{addListener:fn=>{listener=fn;},removeListener(){}}}}});
@@ -50,7 +51,7 @@ function harness(filter={}){
     body.childNodes[0].nodeValue=text;
     observer([{type:'characterData',target:body.childNodes[0],addedNodes:[],removedNodes:[]}]);
   };
-  return {gate:p=>{captureGate=p;},reply:fn=>{captureReply=fn;},advance,push,change,state,list,captures,observed,dispose:()=>context.__mdcSource.dispose(),get scans(){return scanCount;},
+  return {gate:p=>{captureGate=p;},reply:fn=>{captureReply=fn;},advance,push,change,state,list,captures,observed,diagnostics,mutate:record=>observer([record]),dispose:()=>context.__mdcSource.dispose(),get scans(){return scanCount;},
     beat:async()=>{await heartbeat();await Promise.resolve();},ready:async()=>{await Promise.resolve();await Promise.resolve();},
     sendState:()=>listener({type:'SOURCE_APPLY',state},{},()=>{})};
 }
@@ -161,4 +162,52 @@ test('repeated heartbeat ID syncs do not erase an update awaiting storage retry'
   h.sendState();h.sendState();h.reply(()=>({ok:true,result:{accepted:true,updated:true}}));
   await h.beat();await h.advance(100);
   assert.equal(h.captures.at(-1).text,'Updated');assert.equal(h.captures.length,3);h.dispose();
+});
+
+function replaceIdentity(h,row,id){
+  const old=h.captures[0]?.id || row.id.split('-').at(-1);
+  const original=row.id.split('-').at(-1);
+  row.id=row.id.replace(original,id);row.attributes.id=row.id;
+  row.attributes['data-list-item-id']=row.attributes['data-list-item-id'].replace(original,id);
+  for(const child of row.children)if(child.id){child.id=child.id.replace(original,id);child.attributes.id=child.id;}
+  h.mutate({type:'attributes',target:row,addedNodes:[],removedNodes:[]});
+}
+test('sending row becomes a confirmed ID: one capture and detailed identity-transition diagnostics',async()=>{
+  const h=harness();await h.ready();const row=h.push('Only one typed post');row.attributes.class='message isSending_test';
+  await h.advance(120);assert.equal(h.captures.length,0);
+  const id=idAt(1800000000120,9);replaceIdentity(h,row,id);row.attributes.class='message';
+  await h.advance(100);
+  assert.equal(h.captures.length,1);assert.equal(h.captures[0].id,id);
+  assert.equal(h.captures[0].capture.state,'settled');
+  const transition=h.diagnostics.find(x=>x.code==='row_id_changed');assert.ok(transition);
+  assert.notEqual(transition.id,transition.otherId);assert.equal(transition.capture.nodeKey,transition.otherCapture.nodeKey);
+  h.dispose();
+});
+test('a temporary row replaced by a confirmed row is never captured twice',async()=>{
+  const h=harness();await h.ready();const row=h.push('One post');row.attributes.class='isSending_test';
+  await h.advance(120);row.remove();
+  h.push('One post');await h.advance(700);
+  assert.equal(h.captures.length,1);
+  assert.ok(h.diagnostics.some(x=>x.code==='transient_candidate_dropped'));h.dispose();
+});
+test('an unmarked row rekeyed before capture cancels the old pending identity',async()=>{
+  const h=harness();await h.ready();const row=h.push('One post');await h.advance(40);
+  const id=idAt(1800000000040,7);replaceIdentity(h,row,id);await h.advance(200);
+  assert.equal(h.captures.length,1);assert.equal(h.captures[0].id,id);h.dispose();
+});
+test('two real equal-text posts carry independent provenance and both reach the worker',async()=>{
+  const h=harness();await h.ready();h.push('Repeated deliberately');await h.advance(100);
+  h.push('Repeated deliberately');await h.advance(100);
+  assert.equal(h.captures.length,2);assert.notEqual(h.captures[0].capture.nodeKey,h.captures[1].capture.nodeKey);
+  assert.notEqual(h.captures[0].id,h.captures[1].id);h.dispose();
+});
+test('a same-ID rerender remains one capture without generating fake duplicate warnings',async()=>{
+  const h=harness();await h.ready();const row=h.push('One post');await h.advance(100);
+  h.push('One post','AlertBot',h.captures[0].id);await h.advance(100);
+  assert.equal(h.captures.length,1);assert.equal(h.diagnostics.length,0);h.dispose();
+});
+test('a failed outgoing post is excluded and records why it was excluded',async()=>{
+  const h=harness();await h.ready();const row=h.push('Not actually sent');row.attributes.class='isFailed_test';
+  await h.advance(100);assert.equal(h.captures.length,0);
+  assert.equal(h.diagnostics[0].code,'transient_candidate_dropped');assert.equal(h.diagnostics[0].reason,'failed');h.dispose();
 });

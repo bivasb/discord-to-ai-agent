@@ -192,9 +192,10 @@ async function reserve(manualMode, expectedId) {
     }
     return {outcome:{id:item.id,status:item.status,note}};
   }
-  const candidate = {...value,queue:value.queue.map(x=>x===item?{...x}:x),journal:{...value.journal}};
+  const candidate = {...value,queue:value.queue.map(x=>x===item?{...x}:x),activity:[...value.activity],journal:{...value.journal}};
   const reserved = candidate.queue.find(x => x.id === item.id);
   reserved.status = 'dispatching';
+  addActivity(candidate,'Dispatching '+item.id,'info',{code:'delivery_started',id:item.id,mode});
   reserved.note = 'Delivering to the selected Muse thread.';
   const attemptId = crypto.randomUUID(), target = structuredClone(value.config.target);
   const text = staged ? item.stagedText : formatMessage(item,value.config.includeMetadata);
@@ -248,7 +249,12 @@ async function finish(job, result) {
     delete item.stagedTarget;
     delete item.emptySignatures;
   }
-  if (result.status !== 'blocked') addActivity(candidate,`${item.id}: ${item.status}`);
+  const diagnosticKey=job.id+':'+item.status+':'+item.note;
+  if(candidate.lastDeliveryDiagnostic!==diagnosticKey){
+    addActivity(candidate,'Delivery '+item.status+': '+job.id,item.status==='review'?'warning':'info',
+      {code:'delivery_result',id:job.id,status:item.status,attemptId:job.attemptId,reason:item.note,mode:job.mode,latencyMs:Date.now()-item.capturedAt});
+    candidate.lastDeliveryDiagnostic=diagnosticKey;
+  }
   pruneQueue(candidate);
   // Retain the latest receipts for current queue IDs. Never discard an active attempt.
   const retained = new Set(candidate.queue.map(x=>x.id));
@@ -395,6 +401,18 @@ async function handle(message, sender) {
         : 'Watching new message text';
       return {state:snapshot(value,message)};
     }
+    case 'SOURCE_DIAGNOSTIC': {
+      if(!sourceSender(sender,value)||!samePage(sender.url,value.config.source.url)||message.version!==VERSION)
+        throw new Error('Unconnected diagnostic source.');
+      if(!['row_id_changed','transient_candidate_waiting','transient_candidate_dropped'].includes(message.code))
+        throw new Error('Unknown diagnostic event.');
+      const candidate={...value,activity:[...value.activity]};
+      addActivity(candidate,'Capture lifecycle: '+message.code,'info',{
+        ...message,tabId:sender.tab.id});
+      await save(candidate);
+      Object.assign(value,candidate);
+      return {};
+    }
     case 'CAPTURE': {
       if (!sourceSender(sender, value) || !samePage(sender.url, value.config.source.url)) throw new Error('Message came from an unconnected channel.');
       if (message.version !== VERSION) throw new Error('Refresh Discord to update the capture script.');
@@ -402,13 +420,21 @@ async function handle(message, sender) {
       // Otherwise a quota error could turn a retry into a false duplicate.
       const candidate = {...value,queue:[...value.queue],seen:[...value.seen],activity:[...value.activity]};
       const result = acceptMessage(candidate, message);
-      if (result.accepted && result.updated) addActivity(candidate, `Updated queued ${result.message.id} (edit or late fragment).`);
-      else if (result.accepted) addActivity(candidate, `Captured ${result.message.id}.`);
-      if (result.reason === 'duplicate-content') addActivity(candidate,`Duplicate ${message.id} suppressed (matches ${result.duplicateOf}).`);
+      const context={id:message.id,otherId:result.duplicateOf||result.similarTo,capture:message.capture,
+        otherCapture:result.otherCapture,tabId:sender.tab.id,textLength:String(message.text||'').length,
+        reason:result.reason,decision:result.decision,deltaMs:result.deltaMs};
+      if(result.accepted)addActivity(candidate,result.updated?'Updated pending message '+message.id
+        : result.message.status==='review'?'Possible repeated text held for review: '+message.id:'Captured '+message.id,
+        result.message.status==='review'?'warning':'info',
+        {...context,code:result.updated?'capture_updated':result.message.status==='review'?'ambiguous_repeat_held':'capture_saved',status:result.message.status});
+      if(result.reason==='duplicate-content')addActivity(candidate,'Same-row ID transition coalesced: '+message.id,
+        'info',{...context,code:'identity_alias_coalesced'});
+      if(result.reason==='duplicate')addActivity(candidate,'Known message ID ignored: '+message.id,
+        'info',{...context,code:'same_id_ignored'});
       if (['text-too-long', 'queue-full', 'invalid-id'].includes(result.reason)) {
         addActivity(candidate, `Message rejected: ${result.reason}.`, 'warning');
       }
-      if (!result.accepted && !['duplicate-content','text-too-long','queue-full','invalid-id'].includes(result.reason)) return {result};
+      if (!result.accepted && !['duplicate','duplicate-content','text-too-long','queue-full','invalid-id'].includes(result.reason)) return {result};
       candidate.sourceError = '';
       try { await save(candidate,result.accepted?['queue','seen']:result.reason==='duplicate-content'?['seen']:[]); value.sourceError=''; }
       catch (error) {

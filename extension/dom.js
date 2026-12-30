@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.5') return;
+  if (globalThis.__mdcDom?.version === '0.2.6') return;
   const CONTENT = '[id^="message-content-"]';
   const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
   const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
@@ -102,6 +102,18 @@
     // Per-batch cache only: mutable DOM groups can be recycled by Discord.
     for(const current of visited) cache.set(current,author);
     return {id,text:chunks.filter(Boolean).join('\n\n'),author};
+  }
+  function captureInfo(row) {
+    const id=rowIdentity(row),classes=row.getAttribute('class')||'';
+    const state=row.getAttribute('aria-busy')==='true'||/(?:^|\s)(?:isSending|isPending|messageSending)(?:_|-|\s|$)/i.test(classes)
+      ? 'sending' : /(?:^|\s)(?:isFailed|messageFailed)(?:_|-|\s|$)/i.test(classes) ? 'failed' : 'settled';
+    return {
+      rowId:(row.id||'').slice(0,180),listItemId:(row.getAttribute('data-list-item-id')||'').slice(0,180),
+      bodyIds:owned(row,CONTENT,id).map(node=>node.id).slice(0,4),
+      state,tag:row.tagName.toLowerCase(),strategy:canonicalIdentity(row)===id?'canonical':'structural',
+      authorMethod:owned(row,'[id="message-username-'+id+'"]',id).length?'own':'grouped-or-unknown',
+      detached:!row.isConnected
+    };
   }
   function candidates(root=document) {
     const found=new Set(root.querySelectorAll(ROWS+', [data-message-id]'));
@@ -461,5 +473,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.5', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.6', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, captureInfo, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();
