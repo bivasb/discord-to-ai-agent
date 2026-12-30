@@ -178,6 +178,8 @@ function render(updateForm) {
     $('target-details').textContent = '';
   }
   $('health').textContent=state.health?.note||'';
+  if(state.health?.sourceProbeAt&&Date.now()-state.health.sourceProbeAt<10000)
+    $('heartbeat').textContent+=' · source watcher verified by direct probe';
   $('source-details').textContent=state.sourceMetrics?JSON.stringify(state.sourceMetrics,null,2):'Waiting for source metrics.';
   const values = {mode:c.mode,metadata:c.includeMetadata,'input-selector':c.target.inputSelector,'send-selector':c.target.sendSelector};
   for (const [id,value] of Object.entries(values)) {
@@ -297,7 +299,7 @@ $('skip-pending').addEventListener('click', () => run(async () => {
 $('export-diagnostics').addEventListener('click',()=>{
   const data={schema:1,exportedAt:new Date().toISOString(),extensionVersion:state.extensionVersion,
     sourceStatus:state.sourceStatus,sourceHeartbeatAt:state.sourceHeartbeatAt,
-    sourceMetrics:state.sourceMetrics||null,counts:{queued:state.queue.length,coalesced:state.duplicatesSuppressed||0},
+    sourceMetrics:state.sourceMetrics||null,health:state.health||null,healthHistory:state.healthHistory||[],counts:{queued:state.queue.length,coalesced:state.duplicatesSuppressed||0},
     events:state.activity};
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download='discord-relay-diagnostics.json';a.click();

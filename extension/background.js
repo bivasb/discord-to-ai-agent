@@ -209,7 +209,7 @@ async function handle(message, sender) {
   switch (message.type) {
     case 'GET_STATE':
       requireUi(sender);
-      return {state:{...structuredClone(value),health:healthStatus(value,Date.now(),healthTabs)}};
+      return {state:{...structuredClone(value),health:healthDetail(value),healthHistory:[...healthHistory]}};
     case 'CONNECT': {
       requireUi(sender);
       const role = message.role;
@@ -437,19 +437,57 @@ async function handle(message, sender) {
   }
 }
 
-let healthTimer=null, healthRunning=false, healthTabs={}, lastHealth='';
+let healthTimer=null,healthRunning=false,healthTabs={},lastHealth='';
+let healthCheckedAt=0,badgeHealth=null,lastSourceProbe=null;
+const healthHistory=[];
+function healthDetail(value){
+  return {...healthStatus(value,Date.now(),healthTabs),checkedAt:healthCheckedAt,
+    heartbeatAgeMs:value.sourceHeartbeatAt?Date.now()-value.sourceHeartbeatAt:null,
+    sourceProbeAt:healthTabs.sourceProbeAt||0,sourceProbeError:healthTabs.sourceProbeError||'',
+    sourceAvailable:healthTabs.source??null,targetAvailable:healthTabs.target??null,
+    sourceTabState:healthTabs.sourceTabState||'unchecked',targetTabState:healthTabs.targetTabState||'unchecked',
+    sourceVisibility:healthTabs.sourceVisibility||value.sourceMetrics?.visibility||'unknown',
+    lastBadge:badgeHealth};
+}
 const healthIcon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAPklEQVR4nO3SMQoAIAwEwfzFxv/j/7S3DgmBOdh+iouz9u0sAADGAv4BAAAAAAAAlAOyApj7AYB2QFYA7YAHnZyP4QQ8UjAAAAAASUVORK5CYII=';
 async function watchdog() {
   if(healthRunning)return;
   healthRunning=true;
   try {
     const value=await state(), conf=value.config;
-    async function available(endpoint){
-      if(!endpoint?.tabId)return false;
-      try{const tab=await chrome.tabs.get(endpoint.tabId);return samePage(tab.url,endpoint.url)&&!tab.discarded&&!tab.frozen;}catch{return false;}
+    async function tabState(endpoint){
+      if(!endpoint?.tabId)return 'not-connected';
+      try{
+        const tab=await chrome.tabs.get(endpoint.tabId);
+        if(!samePage(tab.url,endpoint.url))return 'wrong-page';
+        if(tab.discarded)return 'discarded';
+        if(tab.frozen)return 'frozen';
+        return 'available';
+      }catch{return 'closed';}
     }
-    healthTabs=conf.enabled ? {source:await available(conf.source),target:conf.mode==='send'?await available(conf.target):true}: {};
-    const health=healthStatus(value,Date.now(),healthTabs);
+    if(conf.enabled){
+      const [sourceTabState,targetTabState]=await Promise.all([
+        tabState(conf.source),conf.mode==='send'?tabState(conf.target):'not-required']);
+      healthTabs={source:sourceTabState==='available',target:targetTabState==='available'||targetTabState==='not-required',sourceTabState,targetTabState};
+    }else healthTabs={};
+    const current=value.config,now=Date.now();
+    const cached=lastSourceProbe;
+    if(current.enabled&&healthTabs.source&&cached&&cached.tabId===current.source.tabId
+      &&cached.url===current.source.url&&cached.epoch===value.session.epoch&&now-cached.at<=10000)
+      {healthTabs.sourceProbeAt=cached.at;healthTabs.sourceVisibility=cached.visibility;}
+    if(current.enabled&&healthTabs.source&&now-Math.max(value.session.startedAt||0,value.sourceHeartbeatAt||0,healthTabs.sourceProbeAt||0)>10000){
+      const endpoint={...current.source},sourceEpoch=value.session.epoch;
+      try{
+        const reply=await withTimeout(chrome.tabs.sendMessage(endpoint.tabId,{type:'SOURCE_HEALTH'}),1500);
+        if(reply?.version===VERSION&&reply.url===endpoint.url&&reply.epoch===sourceEpoch&&reply.enabled&&reply.watching
+          &&value.config.enabled&&value.config.source?.tabId===endpoint.tabId&&value.config.source?.url===endpoint.url&&value.session.epoch===sourceEpoch){
+          lastSourceProbe={tabId:endpoint.tabId,url:endpoint.url,epoch:sourceEpoch,at:Date.now(),visibility:['visible','hidden'].includes(reply.visibility)?reply.visibility:'unknown'};
+          healthTabs.sourceProbeAt=lastSourceProbe.at;healthTabs.sourceVisibility=lastSourceProbe.visibility;
+        }else healthTabs.sourceProbeError='Receiver did not verify the connected active watcher.';
+      }catch{healthTabs.sourceProbeError='Source receiver did not respond to a health probe.';}
+    }
+    healthCheckedAt=Date.now();
+    const health=healthStatus(value,healthCheckedAt,healthTabs);
     const key=health.level+':'+health.label+':'+health.note;
     if(key!==lastHealth){
       await chrome.action?.setBadgeText({text:health.label});
@@ -457,6 +495,13 @@ async function watchdog() {
       await chrome.action?.setTitle({title:'Discord to AI Agent · '+health.note});
       const was=lastHealth;
       lastHealth=key;
+      badgeHealth={at:healthCheckedAt,level:health.level,label:health.label,note:health.note,
+        heartbeatAgeMs:value.sourceHeartbeatAt?healthCheckedAt-value.sourceHeartbeatAt:null,
+        sourceProbeAt:healthTabs.sourceProbeAt||0,sourceProbeError:healthTabs.sourceProbeError||'',
+        sourceAvailable:healthTabs.source??null,targetAvailable:healthTabs.target??null,
+        sourceTabState:healthTabs.sourceTabState||'unchecked',targetTabState:healthTabs.targetTabState||'unchecked',
+        sourceVisibility:healthTabs.sourceVisibility||value.sourceMetrics?.visibility||'unknown'};
+      healthHistory.unshift(badgeHealth);if(healthHistory.length>30)healthHistory.length=30;
       if(conf.notifyHealth&&['error','warning'].includes(health.level)&&!was.startsWith(health.level+':'+health.label+':'+health.note)
         && chrome.notifications && await chrome.permissions.contains({permissions:['notifications']})){
         await chrome.notifications.create('mdc-health',{type:'basic',iconUrl:healthIcon,title:'Discord relay needs attention',message:health.note});
@@ -504,3 +549,5 @@ chrome.runtime.onStartup.addListener(() => serialize(async () => {
   await save(value);
   await setup();
 }).catch(() => {}));
+
+chrome.tabs.onActivated?.addListener(()=>void watchdog());

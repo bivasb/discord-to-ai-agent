@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to one selected Muse, ChatGPT, Claude or Grok chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.3.5 release candidate · Four provider adapters · Chrome 120+ · MIT license**
+**0.3.6 release candidate · Four provider adapters · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -33,6 +33,14 @@ This is the multi-provider release line for existing 0.3.x installations. Versio
 Discord date dividers can be DIV elements with role=separator and a chat-messages list-item prefix. Those explicit layout elements are now excluded from capture candidates and message-health counts. Malformed real message identities still trigger a warning. The exported metric excludedLayoutRows records how many dividers were ignored.
 
 **179 automated tests pass.** This fix changes only layout classification and adds no delivery wait. Live browser validation remains pending.
+
+## 0.3.6 background health checks
+
+Before raising a stale-heartbeat warning, the watchdog now checks that the connected Discord watcher is still responding, running the current extension version and watching the exact selected channel and capture session. Switching tabs triggers a health check; a responding background watcher can remain healthy even when its periodic heartbeat is delayed. Frozen, discarded, closed or navigated tabs and unreadable message identities still warn.
+
+**Export diagnostics** now includes the current health reason, last applied badge state, source/target tab states, heartbeat age, direct-probe result and the last 30 health transitions. Transition history is held in worker memory and resets when Chrome restarts the service worker. No message text or author names are added to these health records. These checks run outside the delivery queue and add no capture or Send delay.
+
+**189 automated tests pass.** Live signed-in tab-switch validation remains pending.
 
 ## How it works
 
@@ -96,6 +104,20 @@ In the author's separate trading setup, an AI agent can interpret alerts and sub
 The extension can capture text in posts that also contain screenshots, but it does not read text inside images. It does not require the posts to remain on screen after capture. If delivery is uncertain, check the selected conversation before retrying. See [Delivery modes and status](docs/technical-guide.md#delivery-modes-and-status) for recovery options.
 
 
+## Muse visibility and relay latency
+
+**Keep both ends open and loaded:** the sending Discord channel tab and the receiving Muse conversation tab. Closing, discarding or freezing the Discord tab stops live capture; the receiving tab must also remain available for submission. In the reported manual test, returning to the sending Discord tab cleared the warning and restored the green health badge. That observation does not establish that both tabs must always be foregrounded. A green health badge reflects the latest local health check, not proof of server delivery.
+
+**Keeping the receiving Muse window visible matters for observed relay latency.** For the fastest and most consistent results in our manual tests, keep the receiving Muse conversation visible, preferably in a separate window alongside Discord. Background delivery still works, but its timing can vary.
+
+| Manual test | Approximate observed delivery time |
+| --- | --- |
+| Receiving Muse conversation being watched | Within the same second |
+| Receiving conversation not being watched, first test | About 1 second |
+| Later background test | About 5 seconds |
+
+An earlier session also had a reported stall of roughly 90 seconds. These are individual user-reported chat-clock observations, not controlled benchmarks or guaranteed delivery times. They do not isolate whether Discord capture, Muse readiness, browser scheduling or another stage caused a delay. Chrome can [throttle timers in hidden tabs](https://developer.chrome.com/blog/timer-throttling-in-chrome-88/); visibility alone does not guarantee immediate delivery. Use **Export diagnostics** to investigate timing and the exact warning reason.
+
 ## Recovering from a stuck control selection
 
 If the queue reports that a delivery or control selection is running, press **Esc** on the destination chat tab, or click **Send next** to cancel an idle picker and deliver the first queued item. An abandoned picker automatically expires after 60 seconds. An active delivery or selection save is not interrupted. Inspect the destination first if any prior item is marked review.
@@ -127,7 +149,7 @@ The source waits while a row carries a sending/pending marker, ignores failed ou
 
 A text match under different IDs is not sufficient proof of duplication. Explicit same-row sending-to-confirmed transitions can be coalesced. If the remaining evidence is ambiguous, the candidate is kept in review rather than silently discarded or automatically sent again. Review can hold subsequent delivery; check the source and destination before retrying or completing such an item. Existing skipped records are not resurrected.
 
-Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events and health counts. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
+Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events, health counts, current warning reason and recent health transitions. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
 
 New events distinguish:
 - **row_id_changed**: one observed DOM row changed identity.

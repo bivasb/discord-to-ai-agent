@@ -31,7 +31,8 @@ async function harness(store=initialState(), options={}) {
     createElement:tag=>new Element(tag.toUpperCase()),
     createDocumentFragment:()=>new Element('FRAGMENT',true)
   };
-  const messages=[]; const subscribers=[]; const windows=[];
+  const messages=[]; const subscribers=[]; const windows=[]; const downloads=[];
+  class ExportURL extends URL{static createObjectURL(blob){downloads.push(blob);return "blob:test-download";}static revokeObjectURL(){}}
   const chrome={
     runtime:{
       getURL:path=>'chrome-extension://test/'+path,
@@ -59,13 +60,13 @@ async function harness(store=initialState(), options={}) {
   };
   const timer=(fn,ms)=>{const handle=setTimeout(fn,ms);handle.unref();return handle;};
   let closed=false;
-  const context=vm.createContext({document,chrome,URL,Blob,location:{href:'chrome-extension://test/ui/popup.html'+(options.dashboard?'?view=window':'')},
+  const context=vm.createContext({document,chrome,URL:ExportURL,Blob,location:{href:'chrome-extension://test/ui/popup.html'+(options.dashboard?'?view=window':'')},
     window:{close:()=>{closed=true;}},setTimeout:timer,clearTimeout,confirm:()=>true,console});
   const core=new vm.SourceTextModule(coreCode,{context});
   const ui=new vm.SourceTextModule(uiCode,{context});
   await ui.link(()=>core); await ui.evaluate();
   for(let i=0;i<4;i++) await tick();
-  return {store,nodes,messages,windows,subscribers,root,get closed(){return closed;},
+  return {store,nodes,messages,windows,downloads,subscribers,root,get closed(){return closed;},
     flush:async()=>{for(let i=0;i<6;i++)await tick();}};
 }
 test('changing delivery mode saves immediately without pressing Save or Start',async()=>{
@@ -197,4 +198,16 @@ test('ChatGPT connection explicitly explains automatic Send detection instead of
   const h=await harness(state);
   assert.match(h.nodes.get('calibration-help').textContent,/automatically after text is filled/);
   assert.match(h.nodes.get('calibration-help').textContent,/Manual Send selection is optional/);
+});
+
+
+test('diagnostic export includes warning reason and transitions without message text or author names',async()=>{
+  const s=initialState();s.sourceMetrics={listFound:true};
+  s.health={level:'error',note:'Discord heartbeat stale (>10 seconds). Open the selected channel.',sourceTabState:'available',sourceProbeError:'Source receiver did not respond to a health probe.'};
+  s.healthHistory=[{at:100,level:'error',note:s.health.note,sourceTabState:'available'}];
+  s.queue=[{id:'100000000000000001',author:'Private Author Name',text:'Private message body',status:'submitted',createdAt:100,capturedAt:100,note:'Delivered'}];
+  const h=await harness(s);h.nodes.get('export-diagnostics').click();await h.flush();
+  const raw=await h.downloads[0].text(),data=JSON.parse(raw);
+  assert.equal(data.health.note,s.health.note);assert.equal(data.health.sourceProbeError,s.health.sourceProbeError);
+  assert.deepEqual(data.healthHistory,s.healthHistory);assert.ok(!raw.includes('Private Author Name'));assert.ok(!raw.includes('Private message body'));
 });

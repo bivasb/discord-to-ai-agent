@@ -1,3 +1,15 @@
+# Background health verification: 0.3.6
+
+- 189 automated tests pass. New regressions cover a healthy watcher with a stale heartbeat, invalid version/URL/session and stopped-watcher responses, missing receivers, fresh heartbeat without probes, unavailable tabs invalidating cached probes, preserved extraction warnings, and capture/delivery continuing while a probe is unresolved.
+- Source tests verify the direct health reply has no capture or heartbeat side effects, immediate visibility-change health refresh, and listener cleanup.
+- Health checks do not rewrite storage or hold the capture/delivery transaction lock. Successful direct replies are cached for at most 10 seconds and are tied to the exact source tab, URL and session. A failed probe cannot hide a stale source warning.
+- Diagnostic exports include current health and a bounded worker-memory transition history. That history resets on worker restart. Health records contain no message text or author names.
+- The supplied 0.3.5 export shows healthy extraction and submitted messages. It does not contain warning history, so the cause of the reported tab-switch warning is not established. No production timing claim is inferred from the unit tests.
+- Both READMEs describe the user's manual Muse visibility observations (same-second, approximately 1 second and 5 seconds, plus an earlier reported 90-second stall) as approximate observations rather than a controlled latency benchmark.
+- Live signed-in Discord/Muse tab-switch validation remains pending; the installed Chromium launcher has no browser binary in this environment. No Send polling or capture settle interval changed in this release.
+
+---
+
 # Separator classification fix: 0.3.5
 
 - 179 automated tests pass, including the exact DIV/role=separator/list-item-prefix structure identified in the diagnostic export.

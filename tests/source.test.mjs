@@ -10,6 +10,7 @@ const url='https://discord.com/channels/123/456';
 function harness(filter={}){
   let now=1800000000000, serial=0,listener,heartbeat,observer,scanCount=0;
   let captureGate=null,captureReply=null;
+  const documentEvents=new Map();let beats=0;
   const timers=new Map(),captures=[],observed=[],diagnostics=[];
   const list=new Element('ol',{'aria-label':'Channel messages'});
   const state={config:{enabled:true,source:{url},...filter},session:{epoch:'session',startedAt:now,baseline:[]},seen:[],seenBefore:0,seenCursor:0,revision:1};
@@ -23,11 +24,14 @@ function harness(filter={}){
     setTimeout:(fn,ms)=>{const id=++serial;timers.set(id,{fn,at:now+ms});return id;},
     clearTimeout:id=>timers.delete(id),setInterval:fn=>{heartbeat=fn;return 1;},clearInterval:()=>{},
     chrome:{runtime:{id:'test',sendMessage:async message=>{
-      if(message.type==='SOURCE_HEARTBEAT')return {ok:true,state};
+      if(message.type==='SOURCE_HEARTBEAT'){beats++;return {ok:true,state};}
       if(message.type==='SOURCE_DIAGNOSTIC'){diagnostics.push(message);return {ok:true};}
       captures.push({at:now,...message});if(captureGate)await captureGate;
       return captureReply ? captureReply(message) : {ok:true,result:{accepted:true}};
     },onMessage:{addListener:fn=>{listener=fn;},removeListener(){}}}}});
+  context.document.visibilityState='visible';
+  context.document.addEventListener=(name,fn)=>documentEvents.set(name,fn);
+  context.document.removeEventListener=(name,fn)=>{if(documentEvents.get(name)===fn)documentEvents.delete(name);};
   vm.runInContext(domCode,context);
   const original=context.__mdcDom.rows;context.__mdcDom.rows=(...args)=>{scanCount++;return original(...args);};
   vm.runInContext(code,context);
@@ -53,6 +57,9 @@ function harness(filter={}){
   };
   return {gate:p=>{captureGate=p;},reply:fn=>{captureReply=fn;},advance,push,change,state,list,captures,observed,diagnostics,mutate:record=>observer([record]),dispose:()=>context.__mdcSource.dispose(),get scans(){return scanCount;},
     beat:async()=>{await heartbeat();await Promise.resolve();},ready:async()=>{await Promise.resolve();await Promise.resolve();},
+    probe:()=>new Promise(resolve=>listener({type:'SOURCE_HEALTH'},{},resolve)),
+    visibility:value=>{context.document.visibilityState=value;documentEvents.get('visibilitychange')?.();},
+    get beats(){return beats;},get visibilityListening(){return documentEvents.has('visibilitychange');},
     sendState:()=>listener({type:'SOURCE_APPLY',state},{},()=>{})};
 }
 test('complete messages settle at 75 ms plus one 16 ms batch, without a 350 ms hold',async()=>{
@@ -251,4 +258,19 @@ test('timestamp-only IDs do not add a confirmation wait to the delivery path',as
   const h=harness();await h.ready();h.push('One post','AlertBot',idAt(1800000000000,0));
   await h.advance(90);assert.equal(h.captures.length,0);
   await h.advance(1);assert.equal(h.captures.length,1);assert.equal(h.captures[0].at-1800000000000,91);h.dispose();
+});
+
+
+test('source health probe verifies the watcher and route without scanning or capturing messages',async()=>{
+  const h=harness();await h.ready();const scans=h.scans,beats=h.beats;
+  const reply=await h.probe();assert.equal(reply.version,VERSION);assert.equal(reply.url,url);
+  assert.equal(reply.epoch,'session');assert.equal(reply.enabled,true);assert.equal(reply.watching,true);
+  assert.equal(reply.visibility,'visible');assert.equal(h.scans,scans);assert.equal(h.beats,beats);assert.equal(h.captures.length,0);
+  h.list.isConnected=false;assert.equal((await h.probe()).watching,false);h.dispose();
+});
+test('visibility changes refresh health immediately and dispose removes that listener',async()=>{
+  const h=harness();await h.ready();const beats=h.beats;
+  h.visibility('hidden');await h.ready();assert.ok(h.beats>beats);assert.equal((await h.probe()).visibility,'hidden');
+  h.state.config.enabled=false;h.sendState();assert.equal((await h.probe()).watching,false);
+  assert.equal(h.visibilityListening,true);h.dispose();assert.equal(h.visibilityListening,false);
 });
