@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {VERSION} from '../extension/core.mjs';
 
 const code=await readFile(new URL('../extension/target.js',import.meta.url),'utf8');
 const url='https://muse.ai/thread/test';
@@ -45,11 +46,11 @@ async function harness(options={}) {
     addEventListener:(type,fn)=>{if(!handlers.has(type))handlers.set(type,new Set());handlers.get(type).add(fn);},
     removeEventListener:(type,fn)=>handlers.get(type)?.delete(fn)
   };
-  const context=vm.createContext({__mdcDom:dom,Date:Clock,location,document,clearTimeout:id=>timers.delete(id),chrome:{runtime:{onMessage:{addListener:fn=>{listener=fn;}}}},
+  const context=vm.createContext({__mdcDom:dom,Date:Clock,location,document,clearTimeout:id=>timers.delete(id),chrome:{runtime:{sendMessage:async m=>options.journal?options.journal(m):({ok:true}),onMessage:{addListener:fn=>{listener=fn;}}}},
     setTimeout:(fn,ms)=>{if(ms===60000){const id=++sequence;timers.set(id,fn);return id;}now+=ms;return setImmediate(fn);}});
   vm.runInContext(code,context);
   const request=message=>new Promise(resolve=>listener(message,{},resolve));
-  const deliver=(id='one',mode='send',resumeStaged=false,manual=false)=>request({type:'DELIVER',version:'0.2.2',id,mode,resumeStaged,manual,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
+  const deliver=(id='one',mode='send',resumeStaged=false,manual=false)=>request({type:'DELIVER',version:VERSION,id,attemptId:'test-attempt',mode,resumeStaged,manual,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
   return {input,location,request,deliver,handlers,expire(){for(const fn of [...timers.values()])fn();},get fills(){return fills;},get clicks(){return clicks;}};
 }
 test('Send can appear only after composer text is inserted',async()=>{
@@ -126,4 +127,18 @@ test('starting a picker during active delivery is rejected',async()=>{
   const picker=await h.request({type:'PICK',kind:'send',target:{url}});
   assert.equal(picker.ok,false);assert.match(picker.error,/active delivery/);
   assert.equal((await pending).status,'submitted');assert.equal(h.clicks,1);
+});
+
+test('journal failure before insertion prevents any fill or Send',async()=>{
+  const h=await harness({journal:m=>({ok:false,error:'Storage unavailable'})});
+  const result=await h.deliver();assert.equal(result.status,'blocked');assert.equal(h.fills,0);assert.equal(h.clicks,0);
+});
+test('journal failure at click boundary preserves text and never activates Send',async()=>{
+  const h=await harness({journal:m=>m.phase==='clicking'?{ok:false,error:'Storage unavailable'}:{ok:true}});
+  const result=await h.deliver();assert.equal(result.status,'review');assert.equal(h.fills,1);assert.equal(h.clicks,0);
+});
+test('target does not report submitted until the durable UI acknowledgment is saved',async()=>{
+  const phases=[];const h=await harness({journal:m=>{phases.push(m.phase);return {ok:true};}});
+  assert.equal((await h.deliver()).status,'submitted');
+  assert.deepEqual(phases,['preparing','clicking','submitted']);assert.equal(h.clicks,1);
 });

@@ -1,5 +1,9 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.2') return;
+  if (globalThis.__mdcDom?.version === '0.2.3') return;
+  const CONTENT = '[id^="message-content-"]';
+  const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
+  const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
+  const LISTS = '[data-list-id="chat-messages"], ol[aria-label="Channel messages"], [role="log"]';
   const ROWS = '[id^="chat-messages-"], [data-list-item-id^="chat-messages___"]';
   const clean = value => String(value ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
   function textOf(root) {
@@ -17,7 +21,8 @@
   // Discord's canonical message ID belongs to the message row AND its
   // message-content-ID body. Never infer identity from an arbitrary suffix.
   const rowPattern = /^chat-messages-(?:(\d{15,22})-)?(\d{15,22})$/;
-  function rowIdentity(row) {
+  const bodyId = node => /^message-content-(\d{15,22})$/.exec(node?.id || '')?.[1] || '';
+  function canonicalIdentity(row) {
     const ids = [];
     const id = row.id && row.id.match(rowPattern);
     if (id) ids.push(id[2]);
@@ -25,6 +30,26 @@
     const listId = list.match(/^chat-messages___(?:chat-messages-(?:\d{15,22}-)?)?(\d{15,22})$/);
     if (listId) ids.push(listId[1]);
     return ids.length && ids.every(value => value === ids[0]) ? ids[0] : null;
+  }
+  function rowIdentity(row) {
+    const canonical = canonicalIdentity(row);
+    if (canonical) return canonical;
+    // Reject malformed/conflicting canonical rows rather than guessing.
+    if (row.matches(ROWS) || !row.matches(STRUCTURAL)) return null;
+    const bodies = [...row.querySelectorAll(CONTENT)].filter(el=>el.closest(STRUCTURAL)===row && bodyId(el));
+    const explicit = row.getAttribute('data-message-id');
+    if(bodies.length===1)return !explicit||explicit===bodyId(bodies[0])?bodyId(bodies[0]):null;
+    if(!bodies.length && /^\d{15,22}$/.test(explicit||'')){
+      const hints=[...row.querySelectorAll(CONTENT_HINTS)].filter(el=>el.closest(STRUCTURAL)===row);
+      if(hints.length===1)return explicit;
+    }
+    return null;
+  }
+  function rowFor(node) {
+    if (!node?.closest) return null;
+    const canonical = node.closest(ROWS), structural = node.closest(STRUCTURAL);
+    if (structural && rowIdentity(structural) && (!canonical || canonical===structural || !structural.contains(canonical))) return structural;
+    return canonical;
   }
   function owner(node) {
     for (let current = node; current; current = current.parentElement) {
@@ -37,10 +62,14 @@
   function owned(row, selector, id) {
     return [...row.querySelectorAll(selector)].filter(el => owner(el) === id);
   }
-  function extract(row) {
+  function extract(row, cache = new WeakMap()) {
     const id = rowIdentity(row);
     if (!id) return null;
-    const body = owned(row, `[id="message-content-${id}"]`, id)[0];
+    let body = owned(row, `[id="message-content-${id}"]`, id)[0];
+    if(!body && !owned(row,CONTENT,id).length){
+      const hints=owned(row,CONTENT_HINTS,id);
+      if(hints.length===1)body=hints[0];
+    }
     // A mismatched body under a candidate row is not this row's message.
     // In particular a wrapper around another real row cannot borrow its text.
     const chunks = body ? [textOf(body)] : [];
@@ -51,28 +80,87 @@
       const text = textOf(embed);
       if (text) chunks.push(text);
     }
-    let author = '';
-    for (let current = row, i = 0; current && i < 30; i++, current = current.previousElementSibling) {
-      const currentId = rowIdentity(current);
-      if (!currentId) continue;
-      author = owned(current, `[id="message-username-${currentId}"]`, currentId)[0]?.textContent?.trim() || '';
-      if (author) break;
-    }
-    return {id, text: chunks.filter(Boolean).join('\n\n'), author};
-  }
-  function rows(root = document) {
-    const map = new Map();
-    const candidates = [...root.querySelectorAll(ROWS)];
-    if (root instanceof Element && root.matches(ROWS)) candidates.unshift(root);
-    for (const row of candidates) {
-      const item = extract(row);
-      if (!item) continue;
-      const prior = map.get(item.id);
-      if (!prior || (!prior.item.text && item.text) || (item.text && item.author && !prior.item.author)) {
-        map.set(item.id, {row, item});
+    const visited=[];
+    let author='';
+    for(let current=row,i=0;current&&i<30;i++,current=current.previousElementSibling) {
+      if (cache.has(current)) { author=cache.get(current); break; }
+      visited.push(current);
+      const currentId=rowIdentity(current);
+      if(!currentId) continue;
+      author=owned(current,`[id="message-username-${currentId}"]`,currentId)[0]?.textContent?.trim() || '';
+      if(!author && document.getElementById){
+        const refs=(current.getAttribute('aria-labelledby')||'').split(/\s+/);
+        for(const ref of refs){
+          if(!/^message-username-\d{15,22}$/.test(ref))continue;
+          const label=document.getElementById(ref);
+          if(label && current.parentElement?.contains(label)){author=label.textContent?.trim()||'';if(author)break;}
+        }
       }
+      if(!author && /(?:^|\s)groupStart(?:_|\s|$)/.test(current.getAttribute('class')||''))break;
+      if(author) break;
+    }
+    // Per-batch cache only: mutable DOM groups can be recycled by Discord.
+    for(const current of visited) cache.set(current,author);
+    return {id,text:chunks.filter(Boolean).join('\n\n'),author};
+  }
+  function candidates(root=document) {
+    const found=new Set(root.querySelectorAll(ROWS+', [data-message-id]'));
+    if(root instanceof Element && root.matches(ROWS+', [data-message-id]')) found.add(root);
+    const bodies=[...root.querySelectorAll(CONTENT+', '+CONTENT_HINTS)];
+    if(root instanceof Element && root.matches(CONTENT+', '+CONTENT_HINTS)) bodies.unshift(root);
+    for(const body of bodies) {
+      const row=rowFor(body);
+      if(row) found.add(row);
+    }
+    return [...found];
+  }
+  function rows(root=document) {
+    const map=new Map(),cache=new WeakMap();
+    for(const row of candidates(root)) {
+      const item=extract(row,cache);
+      if(!item) continue;
+      const prior=map.get(item.id);
+      if (!prior || (!prior.item.text&&item.text) || (item.text&&item.author&&!prior.item.author)) map.set(item.id,{row,item});
     }
     return [...map.values()];
+  }
+  function messageList() {
+    const preferred=[...document.querySelectorAll('[data-list-id="chat-messages"], ol[aria-label="Channel messages"]')];
+    if(preferred.length===1)return preferred[0];
+    const named=[...document.querySelectorAll(LISTS)];
+    if(named.length===1) return named[0];
+    const withMessages=named.filter(el=>el.querySelector(ROWS)||el.querySelector(CONTENT));
+    if(withMessages.length===1) return withMessages[0];
+    // Last resort: a unique list containing canonical message/content anchors.
+    const lists=[...document.querySelectorAll('ol, [role="list"]')].filter(el=>el.querySelector(ROWS)||el.querySelector(CONTENT));
+    if(lists.length===1) return lists[0];
+    return null;
+  }
+  function messageMetrics(root,extracted=new Set()) {
+    if(!root) return {listFound:false,visibleRows:0,identifiedRows:0,textRows:0};
+    // Count semantic bodies without extracting their text each heartbeat.
+    const anchors=[...root.querySelectorAll(CONTENT+', '+CONTENT_HINTS)];
+    const ids=new Set(), identified=new Set();
+    for(const [index,body] of anchors.entries()) {
+      const row=rowFor(body);
+      const id=bodyId(body)||(row&&rowIdentity(row))||'unknown:'+index;
+      ids.add(id);
+      if(row && rowIdentity(row)===id) identified.add(id);
+    }
+    const mounted=new Set(root.querySelectorAll(ROWS+', [data-message-id]'));
+    // Independent structural count catches wholesale ID changes.
+    for(const row of root.querySelectorAll('li, [role="listitem"]')){
+      const parent=row.parentElement?.closest(STRUCTURAL);
+      if(parent && root.contains(parent))continue;
+      if(row.getAttribute('role')==='separator'||row.getAttribute('aria-hidden')==='true'||row.hasAttribute('hidden'))continue;
+      if(row.textContent?.trim()||row.querySelector('img, video, audio'))mounted.add(row);
+    }
+    for(const [index,row] of [...mounted].entries()) {
+      const id=rowIdentity(row);
+      if(id) { ids.add(id); identified.add(id); }
+      else ids.add(row.id||row.getAttribute('data-list-item-id')||'unidentified:'+index);
+    }
+    return {listFound:true,visibleRows:ids.size,identifiedRows:identified.size,textRows:anchors.length,extractedTextRows:[...identified].filter(id=>extracted.has(id)).length};
   }
   function visible(el) {
     return el instanceof HTMLElement && el.getClientRects().length > 0
@@ -177,8 +265,31 @@
       const onInput = () => { notified = true; };
       el.addEventListener('input',onInput);
       try {
-        const inserted = document.execCommand('insertText',false,text);
-        if (!inserted || readInput(el) !== normalizeInputText(text)) {
+        const stillEmpty=()=>el.isConnected && !notified && !inputState(el).text && !inputState(el).hasRichContent;
+        // Prefer modern editor events; no OS clipboard permission or write.
+        let claimed=false, inserted=false;
+        if(typeof ClipboardEvent==='function' && typeof DataTransfer==='function'){
+          try{
+            const data=new DataTransfer();data.setData('text/plain',text);
+            claimed=!el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,composed:true,clipboardData:data}));
+          }catch{/* Browser may not implement synthetic ClipboardEvent. */}
+        }
+        if(!claimed&&stillEmpty()){
+          const before=new InputEvent('beforeinput',{bubbles:true,cancelable:true,composed:true,inputType:'insertText',data:text});
+          claimed=!el.dispatchEvent(before);
+        }
+        // Maintain native editing compatibility with Muse when synthetic
+        // events are unhandled. This is a fallback, not the only path.
+        if(!claimed&&stillEmpty()){
+          try{inserted=typeof document.execCommand==='function'&&document.execCommand('insertText',false,text);}
+          catch{/* A deprecated browser editing command may be unavailable. */}
+        }
+        if(!claimed&&!inserted&&stillEmpty()){
+          range.selectNodeContents(el);range.deleteContents();
+          const node=document.createTextNode(text);range.insertNode(node);
+          range.setStartAfter(node);range.collapse(true);selection.removeAllRanges();selection.addRange(range);
+        }
+        if (readInput(el) !== normalizeInputText(text)) {
           throw new Error('This editor did not retain the inserted text. Check the composer.');
         }
         // Browser editing commands normally dispatch input. Notify the editor
@@ -191,7 +302,42 @@
   function buttonLabel(el) {
     return [el.getAttribute('aria-label'),el.getAttribute('title'),el.textContent,el.tagName === 'INPUT' ? el.value : ''].filter(Boolean).join(' ').trim();
   }
+  let controlCache=null, controlScope=null, localCache=null;
+  function beginControlRead(watch) { controlCache=watch?.cache||new WeakMap(); controlScope=watch?.scope||null; localCache=new WeakMap(); }
+  function watchControls(input,selector) {
+    let scope=input.closest('form');
+    if(!scope){
+      let selected;
+      try{selected=selector?document.querySelectorAll(selector)[0]:null;}catch{/* Invalid selector is handled by sendButton. */}
+      for(let node=input.parentElement;node&&node!==document.body;node=node.parentElement){
+        if(selected?node.contains(selected):node.querySelector('button, [role="button"]')){scope=node;break;}
+      }
+    }
+    if(!scope || typeof MutationObserver!=='function')return null;
+    let cache=new WeakMap(),last=Date.now(),wake=null;
+    const observer=new MutationObserver(()=>{
+      cache=new WeakMap();wake?.();
+    });
+    observer.observe(scope,{subtree:true,childList:true,characterData:true,attributes:true});
+    return {
+      scope,get cache(){return cache;},
+      next(){return new Promise(resolve=>{
+        const elapsed=Date.now()-last;
+        let timer;
+        const done=()=>{clearTimeout(timer);wake=null;last=Date.now();resolve();};
+        // A mutation can wake us early, but not enough to defeat the two-read
+        // safety guard; the timer covers non-DOM editor state changes.
+        wake=()=>{if(Date.now()-last>=75)done();};
+        timer=setTimeout(done,Math.max(0,100-elapsed));
+      });},
+      dispose(){observer.disconnect();wake?.();cache=new WeakMap();}
+    };
+  }
+  function endControlRead() { controlCache=controlScope=localCache=null; }
   function controlInfo(el) {
+    const cache=controlScope&&!controlScope.contains(el)?localCache:controlCache;
+    if (cache?.has(el)) return {...cache.get(el),
+      enabled:visible(el)&&el.isConnected&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'};
     const labels = [el.getAttribute('aria-label'),el.getAttribute('title'),el.textContent,el.tagName === 'INPUT' ? el.value : ''].map(clean).filter(Boolean);
     const labelledBy = el.getAttribute('aria-labelledby');
     if (labelledBy && document.getElementById) for (const id of labelledBy.split(/\s+/)) {
@@ -220,24 +366,25 @@
     const explicit = labels.some(label => /^(send|submit)(?:\s+(?:a\s+)?(?:message|prompt|chat|text))?$/i.test(label))
       || names.filter(Boolean).some(name => /\b(?:lucide[ -]send(?:[ -](?:horizontal|vertical))?|paper[ -]plane|icon[ -]send)\b/i.test(name));
     const signature = JSON.stringify([labels,names.filter(Boolean),shapes]);
-    return {
+    const result = {
       signature:signature.length <= 8000 && (labels.length || names.some(Boolean) || shapes.length) ? signature : '',
       label:labels.join(' / ').slice(0,160),
       voice,send:explicit && !voice,
       enabled:visible(el) && el.isConnected && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
     };
+    cache?.set(el,result); return result;
   }
   function candidateControls(selector,input) {
     const scope = input.closest('form') || document;
-    const scoped = [...scope.querySelectorAll(CONTROLS)].filter(visible);
-    if (!selector) return {selected:null,scoped};
+    const scoped = () => [...scope.querySelectorAll(CONTROLS)].filter(visible);
+    if (!selector) return {selected:null, get scoped(){return scoped();}};
     const selected = [...document.querySelectorAll(selector)].filter(el=>el.matches(CONTROLS)&&visible(el));
     if (selected.length > 1) throw new Error('Send selector matches multiple controls. Reselect Send with a typed draft.');
-    return {selected:selected[0]||null,scoped};
+    return {selected:selected[0]||null, get scoped(){return scoped();}};
   }
   function emptySendSignatures(selector,input) {
-    const {selected,scoped} = candidateControls(selector,input);
-    const controls = selected ? [selected] : scoped;
+    const controlsFound = candidateControls(selector,input);
+    const selected=controlsFound.selected; const controls = selected ? [selected] : controlsFound.scoped;
     const signatures = [];
     for (const el of new Set(controls)) {
       const info = controlInfo(el);
@@ -248,7 +395,7 @@
   function sendButton(selector,input,calibratedSignature='',emptySignatures=[]) {
     const draft = inputState(input);
     if (!input.isConnected || !draft.text || draft.hasRichContent) throw new Error('Muse composer has no verified text. Send is not safe.');
-    const {selected,scoped} = candidateControls(selector,input);
+    const controlsFound=candidateControls(selector,input),selected=controlsFound.selected;
     const isReady = el => {
       const info = controlInfo(el);
       return info.enabled && !info.voice && !!info.signature &&
@@ -258,7 +405,7 @@
     if (selected && isReady(selected)) return selected;
     // A selected microphone can disappear or change its accessible label.
     // Find a unique genuine Send control, not an arbitrary enabled button.
-    const matches = scoped.filter(el => isReady(el));
+    const matches = controlsFound.scoped.filter(el => isReady(el));
     if (matches.length === 1 && (!selected || matches[0] === selected || controlInfo(selected).voice)) return matches[0];
     if (selected) {
       const current = controlInfo(selected);
@@ -275,9 +422,10 @@
     const calibrated = !!calibratedSignature && info.signature === calibratedSignature;
     return {state:info.voice?'audio/microphone':info.send||calibrated?'send':'unverified',enabled:info.enabled,calibrated,label:info.label};
   }
-  function busy() {
-    return [...document.querySelectorAll('button, [role="button"]')]
-      .some(el => visible(el) && /^(stop generating|stop response|stop responding|stop generation|cancel response|stop recording|stop listening|stop)(\s|$)/i.test(buttonLabel(el)));
+  function busy(input,watchedScope) {
+    const scope=watchedScope||input?.closest('form')||document;
+    return [...scope.querySelectorAll('button, [role="button"]')]
+      .some(el => /^(stop generating|stop response|stop responding|stop generation|cancel response|stop recording|stop listening|stop)(\s|$)/i.test(buttonLabel(el)) && visible(el));
   }
   function selectorFor(el) {
     if (el.id) {
@@ -298,5 +446,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.2', ROWS, clean, textOf, rowIdentity, extract, rows, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.3', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();

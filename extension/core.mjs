@@ -1,24 +1,38 @@
 export const STORAGE_KEY = "museDiscordComms";
+export const STORAGE_KEYS = Object.freeze({
+  meta: STORAGE_KEY + '.meta', config: STORAGE_KEY + '.config', queue: STORAGE_KEY + '.queue',
+  seen: STORAGE_KEY + '.seen', journal: STORAGE_KEY + '.journal'
+});
+export const STORAGE_SCHEMA = 1;
 export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.2";
+export const VERSION = "0.2.3";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
 export function initialState() {
   return {
     version: 2,
+    extensionVersion: VERSION,
     revision: 0,
     duplicatesSuppressed: 0,
     seenBefore: 0,
+    seenSerial: 0,
+    journal: {},
+    sourceMetrics: null,
+    sourceHealthSince: 0,
+    sourceError: '',
     config: {
       enabled: false,
       mode: "queue",
       source: null,
       target: {url: DEFAULT_THREAD, tabId: null, inputSelector: "", sendSelector: "", sendSignature: ""},
-      includeMetadata: true
+      includeMetadata: true,
+      filterAuthors: "",
+      filterKeywords: "",
+      notifyHealth: false
     },
     session: {startedAt: 0, epoch: "", baseline: []},
     queue: [],
@@ -90,7 +104,7 @@ export function duplicateContent(a, b) {
     && (!aa || !ba || aa === ba));
 }
 function rememberId(state, id) {
-  if (!state.seen.includes(id)) state.seen.push(id);
+  if (!state.seen.includes(id)) { state.seen.push(id); state.seenSerial = (state.seenSerial || 0) + 1; }
   if (state.seen.length > MAX_SEEN) {
     const removed = state.seen.splice(0,state.seen.length-MAX_SEEN);
     for (const old of removed) {
@@ -134,7 +148,15 @@ export function repairQueue(state) {
 }
 export function migrateState(value) {
   const state = value || initialState();
+  state.config = {...initialState().config, ...state.config};
+  state.seenSerial = Math.max(state.seen.length, state.seenSerial || 0);
+  state.journal = state.journal || {};
   recoverInterrupted(state);
+  if (state.extensionVersion !== VERSION) {
+    state.extensionVersion = VERSION;
+    state.config.enabled = false;
+    state.sourceStatus = 'Updated. Refresh and reconnect both tabs, then start capture.';
+  }
   if (state.version !== 2) {
     state.version = 2;
     state.revision = 0;
@@ -148,6 +170,15 @@ export function migrateState(value) {
   return state;
 }
 
+export function filterTerms(value) {
+  return String(value || '').split(/[,\n]+/).map(x=>cleanText(x).toLowerCase()).filter(Boolean);
+}
+export function matchesFilter(item, config) {
+  const authors = filterTerms(config.filterAuthors), keywords = filterTerms(config.filterKeywords);
+  const author = cleanText(item.author).toLowerCase(), text = cleanText(item.text).toLowerCase();
+  return (!authors.length || (author !== 'unknown author' && authors.includes(author)))
+    && (!keywords.length || keywords.some(term => text.includes(term)));
+}
 export function acceptMessage(state, raw, now = Date.now()) {
   if (!state.config.enabled) return {accepted: false, reason: 'paused'};
   if (raw.epoch !== state.session.epoch) return {accepted: false, reason: 'old-session'};
@@ -160,6 +191,7 @@ export function acceptMessage(state, raw, now = Date.now()) {
   if (createdAt <= (state.seenBefore || 0) || state.session.baseline.includes(id) || state.seen.includes(id) || state.queue.some(x => x.id === id)) return {accepted: false, reason: 'duplicate'};
   const text = cleanText(raw.text);
   if (!text) return {accepted: false, reason: 'no-text'};
+  if (!matchesFilter({text,author:raw.author},state.config)) return {accepted:false,reason:'filtered'};
   if (text.length > MAX_TEXT) return {accepted: false, reason: 'text-too-long'};
   const message = {
     id, text, author: cleanText(raw.author).slice(0, 200) || 'Unknown author',
@@ -192,12 +224,51 @@ export function formatMessage(item, includeMetadata) {
   ].join('\n');
 }
 
+// A local journal acknowledges only the browser UI, never a server receipt.
+export function reconcileReceipt(item, receipt) {
+  if (!receipt || receipt.attemptId !== item.attemptId || receipt.target !== item.deliveryTarget) return false;
+  if (receipt.phase === 'submitted') {
+    item.status = 'submitted';
+    item.note = 'Recovered durable UI acknowledgment: composer cleared after Send.';
+  } else if (receipt.phase === 'reserved') {
+    item.status = item.deliveryResume ? 'staged' : 'pending';
+    item.note = 'Recovered before editing or Send; safe to retry.';
+  } else if (receipt.phase === 'staged') {
+    item.status = 'staged';
+    item.stagedText = item.deliveryText;
+    item.stagedTarget = item.deliveryTarget;
+    item.emptySignatures = receipt.emptySignatures || [];
+    item.note = 'Recovered a staged draft; verify exact text before Send.';
+  } else return false;
+  item.nextAttemptAt = 0;
+  return true;
+}
 export function recoverInterrupted(state) {
   for (const item of state.queue) {
-    if (item.status === 'dispatching') {
+    if (item.status === 'dispatching' && !reconcileReceipt(item,state.journal?.[item.id])) {
       item.status = 'review';
       item.note = 'Browser worker restarted during delivery. Check Muse before retrying.';
     }
   }
   return state;
+}
+
+export function healthStatus(state, now=Date.now(), tabs={}) {
+  if(!state.config.enabled)return {level:'paused',label:'OFF',note:'Capture paused'};
+  const since=Math.max(state.session.startedAt||0,state.sourceHeartbeatAt||0);
+  if(state.sourceError)return {level:'error',label:'!',note:'Local storage write failed; capture may be delayed.'};
+  if(tabs.source===false)return {level:'error',label:'!',note:'Discord tab is closed, discarded, frozen, or on another channel.'};
+  if(now-since>10000)return {level:'error',label:'!',note:'Discord heartbeat stale (>10 seconds). Open the selected channel.'};
+  const metrics=state.sourceMetrics;
+  if(metrics && (!metrics.listFound || metrics.visibleRows>metrics.identifiedRows)){
+    return {level:'warning',label:'!',note:'Discord extraction degraded: message list missing or unidentified rows.'};
+  }
+  if(state.config.mode==='send'){
+    const item=state.queue.find(x=>!['submitted','skipped'].includes(x.status));
+    if(item?.status==='review')return {level:'error',label:'!',note:'A delivery needs review; later messages are held.'};
+    if(tabs.target===false)return {level:'error',label:'!',note:'Muse tab is closed, discarded, frozen, or on another thread.'};
+    if(item && now-(item.capturedAt||item.createdAt||now)>10000)return {level:'warning',label:'!',note:'A queued message has been waiting over 10 seconds.'};
+  }
+  const pending=state.queue.filter(x=>!['submitted','skipped'].includes(x.status)).length;
+  return {level:'ok',label:pending?String(Math.min(99,pending)):'ON',note:pending?pending+' queued message(s)':'Capture healthy'};
 }

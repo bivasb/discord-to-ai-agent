@@ -1,5 +1,5 @@
-import {STORAGE_KEY, initialState, canonicalUrl, samePage, isDiscordSource, acceptMessage,
-  formatMessage, addActivity, migrateState, repairQueue, VERSION, pruneQueue} from './core.mjs';
+import {STORAGE_KEY, STORAGE_KEYS, STORAGE_SCHEMA, initialState, canonicalUrl, samePage, isDiscordSource, acceptMessage,
+  formatMessage, addActivity, migrateState, repairQueue, VERSION, pruneQueue, reconcileReceipt, healthStatus} from './core.mjs';
 
 let chain = Promise.resolve();
 let loaded;
@@ -8,27 +8,49 @@ const serialize = fn => {
   chain = result.catch(() => {});
   return result;
 };
+const sections = ['config','queue','seen','journal'];
 async function state() {
   if (!loaded) {
-    loaded = chrome.storage.local.get(STORAGE_KEY).then(async value => {
-      const result = migrateState(value[STORAGE_KEY]);
+    loaded = (async () => {
       await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-      await save(result);
+      const values = await chrome.storage.local.get([STORAGE_KEY,...Object.values(STORAGE_KEYS)]);
+      const meta = values[STORAGE_KEYS.meta];
+      const fresh = meta?.storageSchema === STORAGE_SCHEMA;
+      if(fresh && (!values[STORAGE_KEYS.config]?.config || !Array.isArray(values[STORAGE_KEYS.queue]) || !Array.isArray(values[STORAGE_KEYS.seen]) || !values[STORAGE_KEYS.journal]))
+        throw new Error('Relay storage is incomplete. Do not delete the remaining keys; restore your queue backup.');
+      const result = migrateState(fresh ? {...meta,...values[STORAGE_KEYS.config],
+        queue:values[STORAGE_KEYS.queue] || [],seen:values[STORAGE_KEYS.seen] || [],
+        journal:values[STORAGE_KEYS.journal] || {}} : values[STORAGE_KEY]);
+      await save(result,sections);
+      if (values[STORAGE_KEY] && chrome.storage.local.remove) { try{await chrome.storage.local.remove(STORAGE_KEY);}catch(error){console.warn('Legacy storage cleanup:',error.message);} }
       return result;
-    }).catch(error => { loaded = undefined; throw error; });
+    })().catch(error => { loaded = undefined; throw error; });
   }
   return loaded;
 }
-async function save(value) {
+async function save(value, changed = []) {
   const revision = (value.revision || 0) + 1;
-  await chrome.storage.local.set({[STORAGE_KEY]:{...value, revision}});
+  const {config,session,queue,seen,journal,...meta} = value;
+  const payload = {[STORAGE_KEYS.meta]:{...meta,revision,storageSchema:STORAGE_SCHEMA}};
+  if (changed.includes('config')) payload[STORAGE_KEYS.config] = {config,session};
+  if (changed.includes('queue')) payload[STORAGE_KEYS.queue] = queue;
+  if (changed.includes('seen')) payload[STORAGE_KEYS.seen] = seen;
+  if (changed.includes('journal')) payload[STORAGE_KEYS.journal] = journal;
+  await chrome.storage.local.set(payload);
   value.revision = revision;
 }
-async function commit(value, candidate) {
-  await save(candidate);
-  Object.assign(value, candidate);
+async function commit(value, candidate, changed = sections) {
+  await save(candidate,changed);
+  Object.assign(value,candidate);
 }
-const snapshot = value => ({config:value.config, session:value.session, seen:value.seen, seenBefore:value.seenBefore || 0, revision:value.revision});
+function snapshot(value, cursor = {}) {
+  const end = value.seenSerial, start = end - value.seen.length;
+  const delta = cursor.epoch === value.session.epoch && Number.isSafeInteger(cursor.seenCursor)
+    && cursor.seenCursor >= start && cursor.seenCursor <= end;
+  return {config:value.config, session:{epoch:value.session.epoch,startedAt:value.session.startedAt,
+    baseline:delta ? [] : value.session.baseline}, seen:delta ? value.seen.slice(cursor.seenCursor-start) : value.seen,
+    seenCursor:end, fullSeen:!delta, seenBefore:value.seenBefore || 0, revision:value.revision};
+}
 function isUi(sender) {
   return sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL('ui/'));
 }
@@ -114,16 +136,20 @@ async function reserve(manualMode, expectedId) {
     if (item.note !== note) {
       const candidate = structuredClone(value);
       candidate.queue.find(x => x.id === item.id).note = note;
-      await commit(value,candidate);
+      await commit(value,candidate,['queue']);
     }
     return {outcome:{id:item.id,status:item.status,note}};
   }
-  const candidate = structuredClone(value);
+  const candidate = {...value,queue:value.queue.map(x=>x===item?{...x}:x),journal:{...value.journal}};
   const reserved = candidate.queue.find(x => x.id === item.id);
   reserved.status = 'dispatching';
   reserved.note = 'Delivering to the selected Muse thread.';
-  await commit(value,candidate);
-  return {id:item.id,mode,manual:Boolean(manualMode),target:structuredClone(value.config.target),text:staged ? item.stagedText : formatMessage(item,value.config.includeMetadata),resumeStaged:Boolean(staged),emptySignatures:staged ? blocker.emptySignatures : []};
+  const attemptId = crypto.randomUUID(), target = structuredClone(value.config.target);
+  const text = staged ? item.stagedText : formatMessage(item,value.config.includeMetadata);
+  Object.assign(reserved,{attemptId,deliveryTarget:target.url,deliveryText:text,deliveryResume:Boolean(staged),deliveryManual:Boolean(manualMode),deliveryMode:mode});
+  candidate.journal[item.id] = {attemptId,target:target.url,phase:'reserved',at:Date.now()};
+  await commit(value,candidate,['queue','journal']);
+  return {id:item.id,attemptId,mode,manual:Boolean(manualMode),target,text,resumeStaged:Boolean(staged),emptySignatures:staged ? blocker.emptySignatures : []};
 }
 async function attempt(job) {
   // Failures before a DELIVER call cannot have submitted anything.
@@ -141,7 +167,7 @@ async function attempt(job) {
   }
   try {
     const result = await withTimeout(chrome.tabs.sendMessage(job.target.tabId,{
-      type:'DELIVER',id:job.id,text:job.text,mode:job.mode,manual:job.manual,target:job.target,version:VERSION,resumeStaged:job.resumeStaged,emptySignatures:job.emptySignatures
+      type:'DELIVER',id:job.id,attemptId:job.attemptId,text:job.text,mode:job.mode,manual:job.manual,target:job.target,version:VERSION,resumeStaged:job.resumeStaged,emptySignatures:job.emptySignatures
     }),18000);
     if (!result || !['submitted','staged','review','blocked'].includes(result.status)) {
       throw new Error('No valid delivery acknowledgment. Check Muse before retrying.');
@@ -151,9 +177,13 @@ async function attempt(job) {
 }
 async function finish(job, result) {
   const value = await state();
-  const candidate = structuredClone(value);
+  const candidate = {...value,queue:value.queue.map(x=>x.id===job.id?{...x}:x),activity:[...value.activity],journal:{...value.journal}};
   const item = candidate.queue.find(x => x.id === job.id);
   if (item?.status !== 'dispatching') throw new Error('Delivery reservation changed unexpectedly.');
+  const receipt = candidate.journal[job.id];
+  if (receipt?.phase === 'submitted' || (result.status === 'review' && ['reserved','staged'].includes(receipt?.phase))) {
+    if (reconcileReceipt(item,receipt)) result = {status:item.status==='pending'?'blocked':item.status,note:item.note,emptySignatures:item.emptySignatures};
+  }
   item.status = result.status === 'blocked' ? (job.resumeStaged ? 'staged' : 'pending') : result.status;
   item.note = result.note || '';
   item.nextAttemptAt = result.status === 'staged' && job.mode === 'send' ? Date.now() + 5000 : result.status === 'blocked' ? Date.now() + 2000 : 0;
@@ -168,7 +198,15 @@ async function finish(job, result) {
   }
   if (result.status !== 'blocked') addActivity(candidate,`${item.id}: ${item.status}`);
   pruneQueue(candidate);
-  try { await commit(value,candidate); }
+  // Retain the latest receipts for current queue IDs. Never discard an active attempt.
+  const retained = new Set(candidate.queue.map(x=>x.id));
+  for (const id of Object.keys(candidate.journal)) if (!retained.has(id)) delete candidate.journal[id];
+  if (item.status==='pending'||(result.status==='blocked'&&receipt?.phase==='reserved')) delete candidate.journal[job.id];
+  else if(item.status==='staged'&&candidate.journal[job.id]?.phase==='staged'){
+    const {emptySignatures:_,...compact}=candidate.journal[job.id];candidate.journal[job.id]=compact;
+  }
+  if (item.status !== 'dispatching') { delete item.deliveryText; }
+  try { await commit(value,candidate,['queue','journal']); }
   catch (error) {
     // The durable reservation still prevents a resend on worker restart.
     const live = value.queue.find(x => x.id === job.id);
@@ -193,6 +231,7 @@ async function deliverNext(manualMode = null, expectedId = null) {
     // Keep draining automatically without waiting for another Discord post.
     if (outcome?.status === 'submitted') kick();
     if (outcome?.status === 'pending' || outcome?.status === 'staged') kick(2000);
+    void watchdog();
   }
 }
 
@@ -201,7 +240,7 @@ async function handle(message, sender) {
   switch (message.type) {
     case 'GET_STATE':
       requireUi(sender);
-      return {state:structuredClone(value)};
+      return {state:{...structuredClone(value),health:healthStatus(value,Date.now(),healthTabs)}};
     case 'CONNECT': {
       requireUi(sender);
       const role = message.role;
@@ -230,7 +269,7 @@ async function handle(message, sender) {
       // Register even if an already injected receiver responded, so reloads work.
       await ensureRole(role,endpoint);
       candidate.config[role] = endpoint;
-      await commit(value,candidate);
+      await commit(value,candidate,['config']);
       await pushSource(value);
       addActivity(value, `Connected ${role === 'source' ? 'Discord channel' : 'Muse thread'}. Capture is paused.`);
       await save(value);
@@ -244,6 +283,13 @@ async function handle(message, sender) {
         candidate.config.mode = message.mode;
       }
       if ('includeMetadata' in message) candidate.config.includeMetadata = Boolean(message.includeMetadata);
+      for (const key of ['filterAuthors','filterKeywords']) {
+        if (!(key in message)) continue;
+        const value = String(message[key] || '').trim();
+        if (value.length > 2000) throw new Error('Filter is too long.');
+        candidate.config[key]=value;
+      }
+      if ('notifyHealth' in message) candidate.config.notifyHealth=Boolean(message.notifyHealth);
       for (const key of ['inputSelector','sendSelector']) {
         if (!(key in message)) continue;
         const selector = String(message[key] || '').trim();
@@ -251,7 +297,8 @@ async function handle(message, sender) {
         if (selector !== candidate.config.target[key]) candidate.config.target.sendSignature = '';
         candidate.config.target[key] = selector;
       }
-      await commit(value,candidate);
+      await commit(value,candidate,['config']);
+      if ('filterAuthors' in message || 'filterKeywords' in message) await pushSource(value);
       // Neither a mode change nor a target selector needs to restart the source.
       return {};
     }
@@ -269,8 +316,9 @@ async function handle(message, sender) {
       candidate.session = {startedAt,epoch:crypto.randomUUID(),baseline:baseline.ids.slice(-5000)};
       candidate.config.enabled = true;
       candidate.sourceStatus = 'Watching new message text';
+      candidate.sourceHeartbeatAt=0; candidate.sourceMetrics=null; candidate.sourceError='';
       addActivity(candidate,'Capture started. Existing messages were excluded.');
-      await commit(value,candidate);
+      await commit(value,candidate,['config']);
       await pushSource(value);
       return {};
     }
@@ -280,7 +328,7 @@ async function handle(message, sender) {
       candidate.config.enabled = false;
       candidate.sourceStatus = 'Paused';
       addActivity(candidate,'Capture and automatic delivery paused.');
-      await commit(value,candidate);
+      await commit(value,candidate,['config']);
       await pushSource(value);
       return {};
     }
@@ -288,19 +336,19 @@ async function handle(message, sender) {
       if (!sourceSender(sender, value)) throw new Error('Unconnected source tab.');
       if (message.version !== VERSION) throw new Error('Refresh Discord to update the capture script.');
       value.sourceHeartbeatAt = Date.now();
+      value.sourceMetrics = message.metrics || null;
       value.sourceStatus = !samePage(message.url, value.config.source.url) ? 'Wrong channel: capture suspended'
         : !value.config.enabled ? 'Paused'
         : !message.hasMessageList ? 'Waiting for Discord message elements'
         : 'Watching new message text';
-      await save(value);
-      return {state:snapshot(value)};
+      return {state:snapshot(value,message)};
     }
     case 'CAPTURE': {
       if (!sourceSender(sender, value) || !samePage(sender.url, value.config.source.url)) throw new Error('Message came from an unconnected channel.');
       if (message.version !== VERSION) throw new Error('Refresh Discord to update the capture script.');
       // Only publish accepted IDs to in-memory state after the durable write succeeds.
       // Otherwise a quota error could turn a retry into a false duplicate.
-      const candidate = structuredClone(value);
+      const candidate = {...value,queue:[...value.queue],seen:[...value.seen],activity:[...value.activity]};
       const result = acceptMessage(candidate, message);
       if (result.accepted) addActivity(candidate, `Captured ${result.message.id}.`);
       if (result.reason === 'duplicate-content') addActivity(candidate,`Duplicate ${message.id} suppressed (matches ${result.duplicateOf}).`);
@@ -308,13 +356,30 @@ async function handle(message, sender) {
         addActivity(candidate, `Message rejected: ${result.reason}.`, 'warning');
       }
       if (!result.accepted && !['duplicate-content','text-too-long','queue-full','invalid-id'].includes(result.reason)) return {result};
-      try { await save(candidate); }
+      candidate.sourceError = '';
+      try { await save(candidate,result.accepted?['queue','seen']:result.reason==='duplicate-content'?['seen']:[]); value.sourceError=''; }
       catch (error) {
+        value.sourceError = 'Local storage write failed';
         value.sourceStatus = 'Cannot save new messages: local storage is full or unavailable.';
         throw error;
       }
       Object.assign(value, candidate);
       return {result};
+    }
+    case 'DELIVERY_RECEIPT': {
+      if (!targetSender(sender,value) || message.version !== VERSION) throw new Error('Unconnected or outdated destination.');
+      const item = value.queue.find(x=>x.id===message.id);
+      const receipt = value.journal[message.id];
+      if (!item || item.status!=='dispatching' || !receipt || receipt.attemptId!==message.attemptId
+        || item.attemptId!==message.attemptId || receipt.target!==sender.url) throw new Error('Delivery reservation is no longer active.');
+      const valid = {reserved:['preparing'],preparing:['clicking','staged'],clicking:['submitted']};
+      if (message.phase==='clicking' && !item.deliveryManual && (!value.config.enabled || value.config.mode!==item.deliveryMode)) throw new Error('Automatic delivery paused or changed before Send.');
+      if (!valid[receipt.phase]?.includes(message.phase)) throw new Error('Invalid delivery journal transition.');
+      const next = {...receipt,phase:message.phase,at:Date.now()};
+      if (message.phase==='staged') next.emptySignatures=(Array.isArray(message.emptySignatures)?message.emptySignatures:[]).filter(x=>typeof x==='string'&&x.length<=8000).slice(0,32);
+      const candidate={...value,journal:{...value.journal,[item.id]:next}};
+      await commit(value,candidate,['journal']);
+      return {};
     }
     case 'PICK': {
       requireUi(sender);
@@ -351,7 +416,7 @@ async function handle(message, sender) {
       candidate.config.target[message.kind === 'input' ? 'inputSelector' : 'sendSelector'] = message.selector;
       candidate.config.target.sendSignature = message.kind === 'send' ? message.sendSignature : '';
       addActivity(candidate, `Selected Muse ${message.kind === 'input' ? 'message box' : 'Send button'}.`);
-      await commit(value,candidate);
+      await commit(value,candidate,['config']);
       return {};
     }
     case 'REPAIR_QUEUE': {
@@ -359,7 +424,7 @@ async function handle(message, sender) {
       const candidate = structuredClone(value);
       const count = repairQueue(candidate);
       addActivity(candidate,`Queue repair: ${count} duplicate(s) retired.`);
-      await commit(value,candidate);
+      await commit(value,candidate,['queue','seen']);
       return {count};
     }
     case 'SKIP_PENDING': {
@@ -371,7 +436,7 @@ async function handle(message, sender) {
         item.status = 'skipped'; item.note = 'Pending backlog skipped by user.'; count++;
       }
       addActivity(candidate,`Skipped ${count} pending message(s).`);
-      await commit(value,candidate);
+      await commit(value,candidate,['queue']);
       return {count};
     }
     case 'ITEM_ACTION': {
@@ -394,13 +459,46 @@ async function handle(message, sender) {
         item.note = 'Retry requested after user checked Muse.';
       } else throw new Error('Unknown action.');
       delete item.stagedText; delete item.stagedTarget; delete item.emptySignatures;
-      await commit(value,candidate);
+      delete candidate.journal[item.id];
+      await commit(value,candidate,['queue','journal']);
       return {};
     }
     default: throw new Error('Unknown extension message.');
   }
 }
 
+let healthTimer=null, healthRunning=false, healthTabs={}, lastHealth='';
+const healthIcon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAPklEQVR4nO3SMQoAIAwEwfzFxv/j/7S3DgmBOdh+iouz9u0sAADGAv4BAAAAAAAAlAOyApj7AYB2QFYA7YAHnZyP4QQ8UjAAAAAASUVORK5CYII=';
+async function watchdog() {
+  if(healthRunning)return;
+  healthRunning=true;
+  try {
+    const value=await state(), conf=value.config;
+    async function available(endpoint){
+      if(!endpoint?.tabId)return false;
+      try{const tab=await chrome.tabs.get(endpoint.tabId);return samePage(tab.url,endpoint.url)&&!tab.discarded&&!tab.frozen;}catch{return false;}
+    }
+    healthTabs=conf.enabled ? {source:await available(conf.source),target:conf.mode==='send'?await available(conf.target):true}: {};
+    const health=healthStatus(value,Date.now(),healthTabs);
+    const key=health.level+':'+health.label+':'+health.note;
+    if(key!==lastHealth){
+      await chrome.action?.setBadgeText({text:health.label});
+      await chrome.action?.setBadgeBackgroundColor({color:{paused:'#64748b',ok:'#146f68',warning:'#d97706',error:'#b91c1c'}[health.level]});
+      await chrome.action?.setTitle({title:'Discord to AI Agent · '+health.note});
+      const was=lastHealth;
+      lastHealth=key;
+      if(conf.notifyHealth&&['error','warning'].includes(health.level)&&!was.startsWith(health.level+':'+health.label+':'+health.note)
+        && chrome.notifications && await chrome.permissions.contains({permissions:['notifications']})){
+        await chrome.notifications.create('mdc-health',{type:'basic',iconUrl:healthIcon,title:'Discord relay needs attention',message:health.note});
+      }
+    }
+  } catch(error){console.warn('Relay watchdog:',error.message);}
+  finally{
+    healthRunning=false;
+    clearTimeout(healthTimer);
+    healthTimer=setTimeout(watchdog,5000);
+  }
+}
 chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
   const operation = message.type === 'DELIVER_NEXT'
     ? Promise.resolve().then(async () => {
@@ -413,6 +511,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
     if (['CAPTURE','SET_CONFIG','START','ITEM_ACTION','SOURCE_HEARTBEAT','REPAIR_QUEUE','SKIP_PENDING'].includes(message.type)) {
       kick();
     }
+    if(['CAPTURE','SET_CONFIG','START','PAUSE','ITEM_ACTION','SOURCE_HEARTBEAT','CONNECT','DELIVER_NEXT'].includes(message.type)) void watchdog();
     try { sendResponse({ok:true,...result}); } catch { /* The popup can close while saving. */ }
   }).catch(error => {
     try { sendResponse({ok:false,error:error.message}); } catch { /* Requesting page closed. */ }
@@ -420,17 +519,21 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
   return true;
 });
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === 'mdc-delivery') kick();
+  if (alarm.name === 'mdc-delivery') { kick(); void watchdog(); }
 });
 async function setup() {
   await state();
   await chrome.alarms.create('mdc-delivery', {periodInMinutes:0.5});
+  void watchdog();
 }
 chrome.runtime.onInstalled.addListener(() => serialize(setup).catch(() => {}));
 chrome.runtime.onStartup.addListener(() => serialize(async () => {
   const value = await state();
   value.config.enabled = false;
   value.sourceStatus = 'Browser restarted. Reconnect tabs and start a new session.';
-  await save(value);
+  await save(value,['config']);
   await setup();
 }).catch(() => {}));
+
+chrome.tabs.onUpdated?.addListener((_id,change)=>{if('discarded' in change || 'frozen' in change || 'url' in change)void watchdog();});
+chrome.tabs.onRemoved?.addListener(()=>void watchdog());

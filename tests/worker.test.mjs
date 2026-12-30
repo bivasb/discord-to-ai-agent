@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {environment,Element,Textarea,discordRow} from './dom-harness.mjs';
-import {initialState} from '../extension/core.mjs';
+import {initialState, STORAGE_KEYS, VERSION} from '../extension/core.mjs';
 
 const sourceUrl = 'https://discord.com/channels/123/456';
 const targetUrl = 'https://muse.ai/thread/example';
@@ -16,7 +16,7 @@ const [workerCode, coreCode] = await Promise.all([
 
 async function harness(seed = null) {
   const storage = seed ? structuredClone(seed) : {};
-  const messages = [];
+  const messages = [], writes=[], badges=[], notifications=[];
   const scripts = new Map();
   const tabs = new Map([[1,{id:1,url:sourceUrl}],[2,{id:2,url:targetUrl}],[3,{id:3,url:'https://muse.ai/thread/other'}]]);
   const listeners = {};
@@ -31,14 +31,18 @@ async function harness(seed = null) {
       onMessage:event('message'), onInstalled:event('installed'), onStartup:event('startup')
     },
     storage:{local:{
-      get:async key => ({[key]:structuredClone(storage[key])}),
+      get:async key => Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,structuredClone(storage[k])])),
+      remove:async key=>{delete storage[key];},
       set:async value => {
         if (failNextSave) { failNextSave = false; throw new Error('Storage quota exceeded'); }
-        Object.assign(storage,structuredClone(value));
+        writes.push(Object.keys(value));Object.assign(storage,structuredClone(value));
       },
       setAccessLevel:async () => {}
     }},
     permissions:{contains:async () => true},
+    action:{setBadgeText:async data=>{badges.push(data.text);},setBadgeBackgroundColor:async()=>{},setTitle:async()=>{}},
+    notifications:{create:async(id,data)=>{notifications.push({id,...data});}},
+
     scripting:{
       getRegisteredContentScripts:async ({ids}) => ids.filter(id => scripts.has(id)).map(id => scripts.get(id)),
       registerContentScripts:async entries => { for (const script of entries) scripts.set(script.id,script); },
@@ -51,8 +55,8 @@ async function harness(seed = null) {
         messages.push({tabId,...structuredClone(message)});
         if (!tabs.has(tabId)) throw new Error('Tab closed');
         if (receivers.has(tabId)) return new Promise(resolve=>receivers.get(tabId)(message,{},resolve));
-        if (message.type === 'SOURCE_BASELINE') return {ids:baseline,version:'0.2.2'};
-        if (['SOURCE_PING','TARGET_PING','SOURCE_APPLY'].includes(message.type)) return {version:'0.2.2'};
+        if (message.type === 'SOURCE_BASELINE') return {ids:baseline,version:VERSION};
+        if (['SOURCE_PING','TARGET_PING','SOURCE_APPLY'].includes(message.type)) return {version:VERSION};
         if (message.type === 'TARGET_INSPECT') return {ok:true, diagnostic:{composerFound:true, composerEmpty:true, sendFound:true, sendEnabled:true, busy:false, url:targetUrl, note:'Muse message box and Send button are ready.'}};
         if (message.type === 'DELIVER') return delivery(message);
         return {ok:true};
@@ -67,7 +71,7 @@ async function harness(seed = null) {
   const ui = {id:chrome.runtime.id,url:chrome.runtime.getURL('ui/popup.html')};
   const source = {id:chrome.runtime.id,url:sourceUrl,frameId:0,tab:{id:1}};
   async function request(message,sender=ui) {
-    return new Promise(resolve => listeners.message(sender===source?{version:'0.2.2',...message}:message,sender,resolve));
+    return new Promise(resolve => listeners.message(sender===source?{version:VERSION,...message}:message,sender,resolve));
   }
   async function command(message,sender=ui) {
     const result = await request(message,sender); assert.equal(result.ok,true,result.error); return result;
@@ -92,7 +96,7 @@ async function harness(seed = null) {
     await settle();
     return {result:result.result,id:message.id};
   }
-  return {storage,messages,scripts,tabs,listeners,receivers,ui,source,request,command,state,settle,connect,mode,capture,
+  return {storage,writes,messages,badges,notifications,scripts,tabs,listeners,receivers,ui,source,request,command,state,settle,connect,mode,capture,
     setDelivery:fn=>{delivery=fn;},setBaseline:ids=>{baseline=ids;},failNextSave:()=>{failNextSave=true;}};
 }
 
@@ -109,7 +113,7 @@ test('worker binds two exact tabs and registers scripts for their sites', async 
 });
 test('worker saves queue-only captures before any delivery attempt', async () => {
   const h=await harness(); await h.connect(); await h.command({type:'START'}); const {result,id}=await h.capture();
-  assert.equal(result.accepted,true); assert.equal(h.storage.museDiscordComms.queue[0].id,id);
+  assert.equal(result.accepted,true); assert.equal(h.storage[STORAGE_KEYS.queue][0].id,id);
   assert.equal(h.messages.filter(x=>x.type==='DELIVER').length,0);
 });
 test('a failed storage write does not mark an unsaved post as a duplicate', async () => {
@@ -119,7 +123,7 @@ test('a failed storage write does not mark an unsaved post as a duplicate', asyn
   assert.equal(failed.ok,false); assert.match(failed.error,/quota/);
   assert.equal((await h.state()).queue.length,0);
   const retry=await h.command(payload,h.source); assert.equal(retry.result.accepted,true);
-  assert.equal(h.storage.museDiscordComms.queue[0].text,payload.text);
+  assert.equal(h.storage[STORAGE_KEYS.queue][0].text,payload.text);
 });
 test('worker rejects captures from another tab or another channel', async () => {
   const h=await harness(); await h.connect(); await h.command({type:'START'}); const s=await h.state();
@@ -131,7 +135,7 @@ test('worker rejects captures from another tab or another channel', async () => 
 test('worker delivers only after the message is persisted as dispatching', async () => {
   const h=await harness(); await h.connect(); await h.mode('send'); await h.command({type:'START'});
   h.setDelivery(async message => {
-    assert.equal(h.storage.museDiscordComms.queue[0].status,'dispatching');
+    assert.equal(h.storage[STORAGE_KEYS.queue][0].status,'dispatching');
     assert.equal(message.text,'Text forwarded unchanged'); assert.equal(message.target.url,targetUrl);
     return {status:'submitted'};
   });
@@ -162,7 +166,11 @@ test('missing, discarded, and frozen target tabs do not receive messages', async
 });
 test('an uncertain delivery halts subsequent automatic and manual sends', async () => {
   const h=await harness(); await h.connect(); await h.mode('send'); await h.command({type:'START'});
-  h.setDelivery(async()=>({status:'review',note:'No confirmation after Send.'}));
+  h.setDelivery(async message=>{
+    const sender={id:'test-extension',url:targetUrl,frameId:0,tab:{id:2}};
+    for(const phase of ['preparing','clicking'])await h.command({type:'DELIVERY_RECEIPT',version:VERSION,id:message.id,attemptId:message.attemptId,phase},sender);
+    return {status:'review',note:'No confirmation after Send.'};
+  });
   await h.capture('First'); await h.capture('Second',1);
   const reply=await h.command({type:'DELIVER_NEXT',mode:'send'});
   assert.equal(reply.outcome.status,'held'); assert.match(reply.outcome.note,/review/);
@@ -183,14 +191,14 @@ test('a staged fill can be submitted without refilling it or sending the next it
 });
 test('legacy staged text cannot be blindly sent',async()=>{
   const h=await harness();await h.connect();await h.command({type:'START'});const first=await h.capture('Old fill');
-  const seed=structuredClone(h.storage);seed.museDiscordComms.queue[0].status='staged';
+  const seed=structuredClone(h.storage);seed[STORAGE_KEYS.queue][0].status='staged';
   const old=await harness(seed);const result=await old.command({type:'DELIVER_NEXT',mode:'send'});
   assert.equal(result.outcome.status,'held');assert.equal(old.messages.filter(x=>x.type==='DELIVER').length,0);
   await old.command({type:'ITEM_ACTION',id:first.id,action:'complete'});
 });
 test('worker reload recovers in-flight items as review, and retains pending text', async () => {
   const h=await harness(); await h.connect(); await h.command({type:'START'}); await h.capture('Keep me');
-  const seed=structuredClone(h.storage); seed.museDiscordComms.queue[0].status='dispatching';
+  const seed=structuredClone(h.storage); seed[STORAGE_KEYS.queue][0].status='dispatching';
   const resumed=await harness(seed); const s=await resumed.state();
   assert.equal(s.queue[0].status,'review'); assert.equal(s.queue[0].text,'Keep me');
 });
@@ -264,7 +272,7 @@ test('skip backlog retires pending only, preserving submitted and uncertain reco
 test('failed setting writes do not change the stored or in-memory delivery mode',async()=>{
   const h=await harness();await h.state();h.failNextSave();
   assert.equal((await h.request({type:'SET_CONFIG',mode:'send'})).ok,false);
-  assert.equal((await h.state()).config.mode,'queue');assert.equal(h.storage.museDiscordComms.config.mode,'queue');
+  assert.equal((await h.state()).config.mode,'queue');assert.equal(h.storage[STORAGE_KEYS.config].config.mode,'queue');
 });
 test('partial config updates cannot reset another setting from a stale window',async()=>{
   const h=await harness();await h.connect();
@@ -285,7 +293,7 @@ test('repeated start does not reset the active capture baseline',async()=>{
 test('full relay: actual extractor, observer, worker, textarea adapter and target controller suppress nested and alternate IDs',async()=>{
   const h=await harness();await h.connect();await h.mode('send');
   const [domCode,sourceCode,targetCode]=await Promise.all(['dom.js','source.js','target.js'].map(name=>readFile(new URL('../extension/'+name,import.meta.url),'utf8')));
-  const list=new Element('ol');let notifyMutation;
+  const list=new Element('ol',{'aria-label':'Channel messages'});let notifyMutation;
   class Observer{constructor(callback){this.callback=callback;}observe(){notifyMutation=this.callback;}disconnect(){if(notifyMutation===this.callback)notifyMutation=null;}}
   const sourceContext=vm.createContext({...environment(list),location:{href:sourceUrl},MutationObserver:Observer,
     setTimeout,clearTimeout,setInterval:(fn,ms)=>{const handle=setInterval(fn,ms);handle.unref();return handle;},clearInterval,
@@ -307,7 +315,7 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
   };
   const form=new Element('form',{},[input,send]);
   const targetContext=vm.createContext({...environment(form),location:{href:targetUrl},setTimeout,clearTimeout,
-    chrome:{runtime:{onMessage:{addListener:fn=>h.receivers.set(2,fn)}}}});
+    chrome:{runtime:{sendMessage:message=>h.request(message,{id:'test-extension',url:targetUrl,frameId:0,tab:{id:2}}),onMessage:{addListener:fn=>h.receivers.set(2,fn)}}}});
   vm.runInContext(domCode,targetContext);vm.runInContext(targetCode,targetContext);
   try{
     await h.command({type:'START'});
@@ -334,4 +342,72 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
     assert.deepEqual(received,['Alert one','Alert two']);
     assert.equal(audioClicks,0);
   } finally {sourceContext.__mdcSource.dispose();}
+});
+
+test('heartbeats write no storage and transmit seen IDs only as deltas after first sync',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});await h.capture('First');
+  const ping={type:'SOURCE_HEARTBEAT',url:sourceUrl,hasMessageList:true,metrics:{listFound:true,visibleRows:1,identifiedRows:1,textRows:1}};
+  let count=h.writes.length;
+  const full=(await h.command(ping,h.source)).state;
+  assert.equal(full.fullSeen,true);assert.equal(full.seen.length,1);assert.equal(h.writes.length,count);
+  await h.capture('Second',2);count=h.writes.length;
+  const next=(await h.command({...ping,epoch:full.session.epoch,seenCursor:full.seenCursor},h.source)).state;
+  assert.equal(next.fullSeen,false);assert.equal(next.seen.length,1);assert.notEqual(next.seen[0],full.seen[0]);
+  assert.equal(next.session.baseline.length,0);assert.equal(h.writes.length,count);
+  const same=(await h.command({...ping,epoch:next.session.epoch,seenCursor:next.seenCursor},h.source)).state;
+  assert.equal(same.seen.length,0);assert.equal(h.writes.length,count);
+});
+test('capture writes queue and seen keys but never rewrites unchanged config or journal',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});const n=h.writes.length;
+  await h.capture('Small write');
+  assert.equal(h.writes.length,n+1);
+  assert.deepEqual(h.writes.at(-1).sort(),[STORAGE_KEYS.meta,STORAGE_KEYS.queue,STORAGE_KEYS.seen].sort());
+  await h.command({type:'SET_CONFIG',includeMetadata:false});
+  assert.deepEqual(h.writes.at(-1).sort(),[STORAGE_KEYS.meta,STORAGE_KEYS.config].sort());
+});
+test('worker independently enforces source filters even if source cached old settings',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  await h.command({type:'SET_CONFIG',filterAuthors:'ALERTBOT',filterKeywords:'taking'});
+  const epoch=(await h.state()).session.epoch;
+  const bad=await h.command({type:'CAPTURE',id:idAt(Date.now(),1),text:'taking test',author:'Other',epoch},h.source);
+  const good=await h.command({type:'CAPTURE',id:idAt(Date.now(),2),text:'taking test',author:'AlertBot',epoch},h.source);
+  assert.equal(bad.result.reason,'filtered');assert.equal(good.result.accepted,true);
+  assert.equal((await h.state()).queue.length,1);
+});
+test('durable acknowledgment survives lost receiver reply and never blindly resends',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});await h.capture('Confirm receipt');
+  h.setDelivery(async m=>{
+    const sender={id:'test-extension',url:targetUrl,frameId:0,tab:{id:2}};
+    for(const phase of ['preparing','clicking','submitted'])
+      await h.command({type:'DELIVERY_RECEIPT',version:VERSION,id:m.id,attemptId:m.attemptId,phase},sender);
+    throw new Error('Receiver disconnected after UI clear');
+  });
+  const result=await h.command({type:'DELIVER_NEXT',mode:'send'});
+  assert.equal(result.outcome.status,'submitted');
+  assert.match(result.outcome.note,/Recovered durable UI acknowledgment/);
+  const reload=await harness(h.storage);assert.equal((await reload.state()).queue[0].status,'submitted');
+  assert.equal(reload.messages.filter(m=>m.type==='DELIVER').length,0);
+});
+test('worker rejects receipts from an unselected tab, unknown attempt, or out-of-order phase',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});await h.capture('Guard receipt');
+  h.setDelivery(async m=>{
+    const sender={id:'test-extension',url:targetUrl,frameId:0,tab:{id:2}};
+    const payload={type:'DELIVERY_RECEIPT',version:VERSION,id:m.id,attemptId:m.attemptId,phase:'preparing'};
+    assert.equal((await h.request(payload,{...sender,tab:{id:3}})).ok,false);
+    assert.equal((await h.request({...payload,attemptId:'wrong'},sender)).ok,false);
+    assert.equal((await h.request({...payload,phase:'submitted'},sender)).ok,false);
+    return {status:'blocked',note:'No edit'};
+  });
+  await h.command({type:'DELIVER_NEXT',mode:'send'});
+  assert.equal((await h.state()).queue[0].status,'pending');
+});
+
+test('watchdog visibly flags a stale source and sends an opt-in generic notification',async()=>{
+  const s=initialState();s.config.enabled=true;s.config.mode='send';s.config.notifyHealth=true;
+  s.config.source={tabId:1,url:sourceUrl};s.config.target={tabId:2,url:targetUrl};
+  s.session.startedAt=Date.now()-20000;s.sourceHeartbeatAt=Date.now()-15000;
+  const h=await harness({museDiscordComms:s});await h.state();h.listeners.alarm({name:'mdc-delivery'});
+  await h.settle();
+  assert.equal(h.badges.at(-1),'!');assert.equal(h.notifications.length,1);
+  assert.match(h.notifications[0].message,/heartbeat stale/);assert.ok(!h.notifications[0].message.includes(sourceUrl));
 });

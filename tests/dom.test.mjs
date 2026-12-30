@@ -135,3 +135,83 @@ test('caption and image extraction exclude attachments and use grouped author',(
   const list=new Element('ol',{},[row1,row2]);
   const dom=load(list);assert.equal(dom.extract(row2).author,'Alice');assert.equal(dom.extract(row2).text,'Caption');
 });
+
+test('fallback uses the independent message-content snowflake when the row ID changes',()=>{
+  const id=idAt(stamp);
+  const row=new Element('li',{id:'new-layout'},[new Element('div',{id:'message-content-'+id},['Fallback text'])]);
+  const list=new Element('ol',{'aria-label':'Channel messages'},[row]);const dom=load(list);
+  assert.equal(dom.messageList(),list);
+  assert.equal(dom.extract(row).id,id);assert.equal(dom.rows(list)[0].item.text,'Fallback text');
+  const metrics=dom.messageMetrics(list,new Set([id]));
+  assert.equal(metrics.visibleRows,1);assert.equal(metrics.identifiedRows,1);assert.equal(metrics.extractedTextRows,1);
+});
+test('fallback accepts a single semantic body only when the row has a matching independent ID',()=>{
+  const id=idAt(stamp);
+  const row=new Element('li',{'data-message-id':id},[new Element('div',{'data-testid':'message-content'},['Text'])]);
+  const bad=new Element('li',{'data-message-id':idAt(stamp,2)},[new Element('div',{'data-testid':'message-content'},['One']),new Element('div',{'data-testid':'message-content'},['Two'])]);
+  const dom=load(row,bad);assert.equal(dom.extract(row).text,'Text');assert.equal(dom.extract(bad),null);
+});
+test('health detects a content anchor whose enclosing row has conflicting identity',()=>{
+  const row=discordRow(idAt(stamp,1),null);row.append(new Element('div',{id:'message-content-'+idAt(stamp,2)},['Wrong']));
+  const list=new Element('ol',{'aria-label':'Channel messages'},[row]);const dom=load(list),metrics=dom.messageMetrics(list);
+  assert.ok(metrics.visibleRows>metrics.identifiedRows);
+});
+
+function editorHarness({command,handleBefore=false,paste=false,partial=false}={}){
+  const el=editable([]),handlers=new Map(),events=[];
+  el.addEventListener=(type,fn)=>handlers.set(type,fn);
+  el.removeEventListener=(type)=>handlers.delete(type);
+  el.dispatchEvent=event=>{
+    events.push(event.type);
+    if(event.type==='beforeinput'&&handleBefore){el.append('Synthetic message');handlers.get('input')?.();return false;}
+    if(event.type==='paste'&&paste){el.append('Synthetic message');handlers.get('input')?.();return false;}
+    handlers.get(event.type)?.();return true;
+  };
+  const env=environment(el);
+  const range={selectNodeContents(){},deleteContents(){el.childNodes=[];},insertNode(node){el.append(node);},setStartAfter(){},collapse(){}};
+  env.document.createRange=()=>range;
+  env.document.createTextNode=text=>({nodeType:3,nodeValue:text});
+  env.document.execCommand=()=>{
+    if(partial)el.append('Partial');
+    if(command){el.append('Synthetic message');handlers.get('input')?.();return true;}
+    return false;
+  };
+  env.window={getSelection:()=>({removeAllRanges(){},addRange(){}})};
+  if(paste){
+    env.ClipboardEvent=class{constructor(type){this.type=type;}};
+    env.DataTransfer=class{setData(){}};
+  }
+  const context=vm.createContext(env);vm.runInContext(code,context);
+  return {el,events,dom:context.__mdcDom};
+}
+test('synthetic paste or beforeinput can populate the editor without legacy editing',()=>{
+  for(const options of [{paste:true},{handleBefore:true}]){
+    const h=editorHarness(options);h.dom.setInput(h.el,'Synthetic message');
+    assert.equal(h.dom.readInput(h.el),'Synthetic message');
+    assert.equal(h.events.filter(x=>x==='input').length,0);
+  }
+});
+test('unhandled modern events fall back to native or Range insertion without duplicate text',()=>{
+  for(const options of [{command:true},{}]){
+    const h=editorHarness(options);h.dom.setInput(h.el,'Synthetic message');
+    assert.equal(h.dom.readInput(h.el),'Synthetic message');
+    assert.ok(h.events.filter(x=>x==='input').length<=1);
+  }
+});
+test('partially inserted editor text is never overwritten by another fallback',()=>{
+  const h=editorHarness({partial:true});
+  assert.throws(()=>h.dom.setInput(h.el,'Synthetic message'),/did not retain/);
+  assert.equal(h.dom.readInput(h.el),'Partial');
+});
+
+test('health flags structural message rows even if Discord changes every ID selector',()=>{
+  const row=new Element('li',{id:'new-unknown-layout'},['Unrecognized text']);
+  const list=new Element('ol',{'aria-label':'Channel messages'},[row]);
+  const metrics=load(list).messageMetrics(list);assert.equal(metrics.visibleRows,1);assert.equal(metrics.identifiedRows,0);
+});
+test('missing author at a new message-group boundary does not inherit the previous author',()=>{
+  const first=discordRow(idAt(stamp,1),'Prior','AlertBot');
+  const next=discordRow(idAt(stamp,2),'Unknown group','');next.attributes.class='message groupStart_abcd';
+  const list=new Element('ol',{'aria-label':'Channel messages'},[first,next]);
+  assert.equal(load(list).extract(next).author,'');
+});

@@ -1,4 +1,4 @@
-import {DEFAULT_THREAD} from '../core.mjs';
+import {DEFAULT_THREAD,STORAGE_KEY,STORAGE_KEYS} from '../core.mjs';
 const $ = id => document.getElementById(id);
 const isDashboard = new URL(location.href).searchParams.get('view') === 'window';
 if (isDashboard) {
@@ -15,7 +15,7 @@ const dirty = new Set();
 const outstanding = new Set();
 let refreshSequence = 0;
 let appliedSequence = 0;
-const fields = {mode:'mode',metadata:'includeMetadata','input-selector':'inputSelector','send-selector':'sendSelector'};
+const fields = {mode:'mode',metadata:'includeMetadata','input-selector':'inputSelector','send-selector':'sendSelector','filter-authors':'filterAuthors','filter-keywords':'filterKeywords'};
 const fieldValue = id => id === 'metadata' ? $(id).checked : $(id).value;
 const request = async payload => {
   const response = await chrome.runtime.sendMessage(payload);
@@ -105,8 +105,11 @@ function render(updateForm) {
   $('target-url').textContent = (c.target.tabId ? '' : 'Open and connect: ') + (c.target.url || DEFAULT_THREAD);
   $('status').textContent = `${c.enabled ? '● Capturing' : '○ Paused'} · ${state.sourceStatus}`;
   const age = state.sourceHeartbeatAt ? Math.floor((Date.now() - state.sourceHeartbeatAt) / 1000) : null;
-  $('heartbeat').textContent = age === null ? 'No source heartbeat yet.' : `Last Discord heartbeat: ${age}s ago${age > 45 ? ' · Tab may be frozen or unloaded.' : ''}`;
-  const values = {mode:c.mode,metadata:c.includeMetadata,'input-selector':c.target.inputSelector,'send-selector':c.target.sendSelector};
+  $('heartbeat').textContent = age === null ? 'No source heartbeat yet.' : `Last Discord heartbeat: ${age}s ago${age > 10 ? ' · Tab may be frozen or unloaded.' : ''}`;
+  $('health').textContent=state.health?.note||'';
+  $('metrics').textContent=state.sourceMetrics ? `Message rows: ${state.sourceMetrics.identifiedRows} identified / ${state.sourceMetrics.visibleRows} mounted · ${state.sourceMetrics.extractedTextRows??0} text extracted`:'';
+  $('health-notify').checked=Boolean(c.notifyHealth);
+  const values = {mode:c.mode,metadata:c.includeMetadata,'input-selector':c.target.inputSelector,'send-selector':c.target.sendSelector,'filter-authors':c.filterAuthors||'','filter-keywords':c.filterKeywords||''};
   for (const [id,value] of Object.entries(values)) {
     if (dirty.has(id) || saving.get(id)) continue;
     if (id === 'metadata') $(id).checked = value;
@@ -188,7 +191,17 @@ for (const id of ['mode','metadata']) $(id).addEventListener('change', () => run
   await saveFields([id]);
   notice(id === 'mode' ? 'Delivery mode saved.' : 'Metadata setting saved.');
 }));
-for (const id of ['input-selector','send-selector']) $(id).addEventListener('input', () => { dirty.add(id); });
+for (const id of ['input-selector','send-selector','filter-authors','filter-keywords']) $(id).addEventListener('input', () => { dirty.add(id); });
+$('save-filters').addEventListener('click',()=>run(async()=>{
+  await saveFields(['filter-authors','filter-keywords']); notice('Capture filters saved. Existing queue unchanged.');
+}));
+$('health-notify').addEventListener('change',()=>run(async()=>{
+  const enabled=$('health-notify').checked;
+  if(enabled&&!await chrome.permissions.request({permissions:['notifications']})){
+      $('health-notify').checked=false;throw new Error('Desktop notification permission was not granted.');
+  }
+  await request({type:'SET_CONFIG',notifyHealth:enabled});
+}));
 $('start').addEventListener('click', () => run(async () => { await finishSettings(); await request({type:'START'}); }));
 $('pause').addEventListener('click', () => run(() => request({type:'PAUSE'})));
 $('check-target').addEventListener('click', () => run(async () => {
@@ -219,13 +232,12 @@ $('export').addEventListener('click', () => {
   const a = document.createElement('a'); a.href = url; a.download = 'muse-discord-queue.json'; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-chrome.storage.onChanged.addListener(changes => {
-  if (!changes.museDiscordComms) return;
-  const newer = changes.museDiscordComms.newValue;
-  if (newer && (!state || newer.revision > state.revision)) {
-    state = newer;
-    appliedSequence = ++refreshSequence;
-    render(false);
-  } else if (!newer) refresh(false).catch(error => notice(error.message));
+// Split keys are committed atomically. Read the authoritative worker snapshot
+// rather than rendering partially updated arrays from storage events.
+chrome.storage.onChanged.addListener(changes=>{
+  if(Object.keys(changes).some(key=>key===STORAGE_KEY||Object.values(STORAGE_KEYS).includes(key)))
+    refresh(false).catch(error=>notice(error.message));
 });
-refresh(true).catch(error => notice(error.message));
+refresh(true).catch(error=>notice(error.message));
+// Heartbeats are intentionally memory-only; update their age/health in open UI.
+if(typeof setInterval==='function')setInterval(()=>refresh(false).catch(()=>{}),5000);

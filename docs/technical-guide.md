@@ -1,6 +1,6 @@
 # Discord Automation for Muse
 
-Version 0.2.2 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
+Version 0.2.3 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
 
 The extension reads Discord's page elements and operates Muse's chat composer. It uses no OCR, AI model, relay server, Discord account token, or trading API. Capturing and queuing happen on your computer. Clicking Send transmits the selected message text to Muse through your signed-in browser session.
 
@@ -62,7 +62,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 - Waits when a recognizable Stop response control is present or the composer already contains a draft.
 - Leaves uncertain deliveries for manual review instead of automatically sending them again.
 
-## Update an existing installation to 0.2.2
+## Update an existing installation to 0.2.3
 
 1. Replace the project files in the same folder you originally loaded. Keep the folder path unchanged.
 2. In `chrome://extensions`, click **Reload** on the existing extension. Do not remove it or load a second copy; the existing extension's local queue should remain attached to that installation.
@@ -143,7 +143,7 @@ Messages do not need to be visible on your monitor. They do need to be inserted 
 
 Keep the selected channel open at its newest messages. A DOM watcher cannot see messages that Discord never loads into that page. Switching channels suspends capture until you return to the connected channel. It does not monitor all channels or recover unloaded history.
 
-The source attempts a heartbeat every 5 seconds. The popup reports the age of the last heartbeat. A frozen or discarded tab, a sleeping Mac, a closed browser, or a disconnected network can interrupt monitoring. You can exclude the two sites from Chrome's Memory Saver in Chrome's Performance settings. This reduces discarding but is not a continuous-delivery guarantee.
+The source attempts a heartbeat every 5 seconds. Stable heartbeats transmit seen-ID deltas and update health in memory, not local storage. The popup reports the last heartbeat age, mounted/identified/text row counts, and the watchdog status. Desktop alerts are optional. Chrome service-worker timer throttling can delay alerts; the 30-second alarm remains a fallback. A frozen or discarded tab, a sleeping Mac, a closed browser, or a disconnected network can interrupt monitoring. You can exclude the two sites from Chrome's Memory Saver in Chrome's Performance settings. This reduces discarding but is not a continuous-delivery guarantee.
 
 When Chrome restarts, capture starts paused. Reconnect both tabs, then start a new session. Previously captured queue entries remain available. Posts that arrived while capture was paused are excluded from the next session's baseline.
 
@@ -198,7 +198,7 @@ python3 scripts/package-project.py
 - The queue export contains captured message text and source metadata. It is created only when you click **Export queue**.
 - Successful forwarding shares the queued content with Muse. Your normal Muse subscription and service behavior apply.
 - Captions are copied as text. Words present only inside images are not extracted.
-- The watcher uses a 350 ms settling delay, up to 1.8 seconds for a constantly changing post, before saving. Very late edits after capture are excluded.
+- The watcher batches mutations (animation frame or 16 ms timer fallback) and waits for a 75 ms text quiet period, capped at 1.8 seconds for a constantly changing post, before saving. Very late edits after capture are excluded.
 - Creation times come from Discord message IDs. Keep your computer's clock accurate.
 - Maximum single-post text length is 16,000 characters. Longer text is rejected with a visible activity entry, never silently truncated.
 - Maximum unfinished queue size is 500. If full, the source retains unsaved candidates in memory and retries while that page remains loaded. Clear the backlog before relying on further capture.
@@ -230,3 +230,26 @@ python3 scripts/package-project.py
 - [Dynamic content scripts](https://developer.chrome.com/docs/extensions/reference/api/scripting)
 - [Extension storage](https://developer.chrome.com/docs/extensions/reference/api/storage)
 - [Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+
+
+## 0.2.3 internals and recovery
+
+### Incremental capture
+
+The selected message list is observed instead of the whole body. A brief child-list-only discovery observer runs while the list is missing; the list parent and heartbeat detect remounts. Relevant text-node mutations remain enabled **inside message content only** because fragmented messages can arrive as an edit of an existing text node. Nested reaction-only changes are excluded unless they affect a relevant message row or semantic content. Dirty rows are deduplicated and processed as a batch, with an author cache scoped to that batch (Discord may recycle nodes). Canonical snowflakes remain authoritative; a second identity strategy accepts a unique owned message-content snowflake in a structural row or an explicit numeric message ID plus a unique semantic body. Conflicting or ambiguous identities fail closed. The health metric counts mounted structural rows independently of identity selectors. It is diagnostic, not proof of complete delivery.
+
+Author and keyword filters are optional, matched case-insensitively, and enforced both in the source script and in the worker. Filters affect future captures and do not remove existing queue entries. When an author filter is active, an unknown author is not forwarded. Grouped posts may inherit the displayed group author; verify the filter with benign messages before relying on it.
+
+### Storage and delivery journal
+
+The legacy monolithic key is migrated in one multi-key storage write to config/session, queue, seen IDs, journal and metadata keys. The legacy key is removed after successful migration. Queue and seen changes are committed together before accepting a capture; routine heartbeats write nothing and use a monotonic seen cursor to request only new IDs (full snapshot on session/reload or cursor reset). Queue mutations and journal changes remain serialized. Do not delete or manually edit the split keys.
+
+The queue reservation persists an attempt ID and exact destination. The receiver must persist **preparing** before editing, **clicking** before activating Send, and **submitted** only after seeing the composer clear. If a reply or receiver disappears, a durable submitted receipt restores completion, a reserved-but-never-started attempt can retry, and a durable staged receipt restores the exact draft. An interrupted preparing or clicking phase remains in review because the draft or send may be uncertain. A composer clear is still a UI acknowledgment, not a server receipt or an exactly-once guarantee. Strict queue ordering remains deliberate; use optional filters to keep unrelated traffic out rather than bypass uncertain sends.
+
+### Composer interaction
+
+Modern synthetic paste/beforeinput events are tried first; no OS clipboard access is required. The native insertText command remains a compatibility fallback for unhandled events, and a Selection/Range fallback covers unavailable native editing. A partial insertion or an editor that claimed an event is never overwritten. The receiver verifies exact text, two stable Send reads, and a fresh uncached final check after the durable click-intent write. A scoped composer mutation observer invalidates cached icon signatures between checks when possible; the timer and global final busy checks remain safety fallbacks.
+
+### Version and testing
+
+The manifest is the canonical version. `npm run sync-version` generates the stamps in the worker/core and classic scripts from it; `npm test` rejects a mismatched checkout. Packaging also synchronizes version stamps. No build is needed to run the checked-in extension. After upgrading, reload the existing extension, refresh both tabs, and reconnect; capture is paused automatically. Live browser testing remains required before unattended operation. The prior v0.2.2 commit is linked in the README. Export and preserve the queue before upgrade; v0.2.2 cannot read the new split storage. Rolling back creates a separate legacy store; do not assume pending records will carry over or automatically replay them.

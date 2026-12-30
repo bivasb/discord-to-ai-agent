@@ -132,3 +132,23 @@ test('stress audit: 1000 unique messages, 3000 replay and alias events, regular 
   assert.ok(s.queue.length<=101);
   assert.ok(s.queue.every(x=>x.status==='submitted'));
 });
+
+test('optional filters match exact author names and any literal keyword, not regex',()=>{
+  const s=running();s.config.filterAuthors='AlertBot, Alice';s.config.filterKeywords='taking, trim';
+  assert.equal(acceptMessage(s,{id:idAt(NOW+10,1),text:'taking test',author:'Other',epoch:s.session.epoch},NOW+20).reason,'filtered');
+  assert.equal(acceptMessage(s,{id:idAt(NOW+10,2),text:'ordinary chat',author:'AlertBot',epoch:s.session.epoch},NOW+20).reason,'filtered');
+  assert.equal(acceptMessage(s,{id:idAt(NOW+10,3),text:'TRIM test',author:'alertbot',epoch:s.session.epoch},NOW+20).accepted,true);
+});
+
+test('journal recovery distinguishes reserved, staged, submitted, and ambiguous click phases',()=>{
+  const s=running();
+  for(const [i,phase] of ['reserved','staged','submitted','clicking','preparing'].entries()){
+    const id=idAt(NOW+1,i),attemptId='a'+i,target='https://muse.ai/thread/example';
+    s.queue.push({id,status:'dispatching',attemptId,deliveryTarget:target,deliveryText:'Text '+i});
+    s.journal[id]={attemptId,target,phase,emptySignatures:['empty']};
+  }
+  recoverInterrupted(s);
+  assert.deepEqual(s.queue.map(x=>x.status),['pending','staged','submitted','review','review']);
+  assert.equal(s.queue[1].stagedText,'Text 1');
+  assert.deepEqual(s.queue[1].emptySignatures,['empty']);
+});

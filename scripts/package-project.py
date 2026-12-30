@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Create a clean source archive without profiles, test output, or dependencies."""
 from pathlib import Path
+import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
+subprocess.run(['node',str(root/'scripts/sync-version.mjs')],check=True)
 destination = root / 'dist' / 'muse-discord-comms.zip'
 destination.parent.mkdir(exist_ok=True)
 excluded = {'.git', 'dist', 'node_modules', '__pycache__', 'test-results', '.DS_Store'}

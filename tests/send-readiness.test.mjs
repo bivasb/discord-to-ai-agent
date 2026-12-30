@@ -49,12 +49,12 @@ function harness(options={}) {
   class Clock extends Date{static now(){return now;}}
   const context=vm.createContext({...environment(form),Date:Clock,location:{href:url},
     setTimeout:(fn,ms)=>{now+=ms;sync();return setImmediate(fn);},
-    chrome:{runtime:{onMessage:{addListener:fn=>{listener=fn;}}}}});
+    chrome:{runtime:{sendMessage:async()=>({ok:true}),onMessage:{addListener:fn=>{listener=fn;}}}}});
   vm.runInContext(domCode,context);vm.runInContext(targetCode,context);
   const dom=context.__mdcDom;
   const request=message=>new Promise(resolve=>listener(message,{},resolve));
   const target={url,inputSelector:'#composer',sendSelector:'#action'};
-  const deliver=(args={})=>request({type:'DELIVER',id:'one',mode:'send',text,target,version:manifest.version,...args});
+  const deliver=(args={})=>request({type:'DELIVER',id:'one',attemptId:'test-attempt',mode:'send',text,target,version:manifest.version,...args});
   const calibration=()=>dom.controlInfo(new Element('button',{id:'action',type:'submit'},[icon(true)])).signature;
   return {dom,input,button,target,deliver,received,calibration,release(){commitAt=now;sync();},
     get inserts(){return inserts;},get audioClicks(){return audioClicks;},get clicks(){return clicks;},

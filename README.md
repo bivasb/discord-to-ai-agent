@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**Current release: 0.2.2 · Muse integration · Chrome 120+ · MIT license**
+**0.2.3 release candidate · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -19,6 +19,18 @@ Watch it work end to end. A message posts in Discord on the left, and the extens
 
 - [Watch the 72 second demo on X](https://x.com/asknaksha/status/2136237925121871967)
 - [Watch the recording here on GitHub](assets/demo.mp4)
+
+## What's new in 0.2.3
+
+- ⚡ Faster text capture: 75 ms quiet period for complete messages (plus a short mutation batch), with a 1.8 s cap for changing fragments.
+- 🧠 Incremental extraction from the Discord message list, fallback identifiers, and a per-batch author cache.
+- 💾 Split local storage, zero routine heartbeat writes, and seen-ID deltas instead of full-list syncs.
+- 🚦 Health badge, row-count diagnostics, and optional desktop alerts for stale heartbeat, inaccessible tabs, and blocked delivery.
+- 🔍 Optional author and keyword filters applied before queuing. Leave them blank to capture all text.
+- 🛡️ Durable delivery journal and fresh Send verification. Uncertain clicks still require manual review.
+- 🧩 Modern editor insertion events with compatibility fallbacks; a single manifest version checked at build time.
+
+**No OCR, no direct trading path.** Muse remains the destination. The 0.2.3 changes passed automated regression tests, but live signed-in Muse validation is pending. The prior live-tested version remains available at [0.2.2](https://github.com/bivasb/discord-to-ai-agent/tree/15fbadcbd1dc31fe409ac3c00d9e98640c56691c). **Export the queue before upgrading:** v0.2.2 cannot read v0.2.3’s split storage if rolled back.
 
 ## How it works
 
@@ -71,8 +83,14 @@ In the author's separate trading setup, an AI agent can interpret alerts and sub
 2. Select **Automatically send to Muse**. Verify the saved-mode label. The selected mode is saved immediately; there is no additional Save action.
 3. Leave Chrome, the selected Discord channel, and the selected Muse thread open. The queued post and subsequent new text posts will be delivered in order whenever Muse is ready. Messages already loaded before capture starts are excluded.
 
-The extension can capture text in posts that also contain screenshots, but it does not read text inside images. It does not require the posts to remain on screen after capture. If delivery is uncertain, check the Muse thread before retrying. See [Delivery modes and status](#delivery-modes-and-status) for recovery options.
+The extension can capture text in posts that also contain screenshots, but it does not read text inside images. It does not require the posts to remain on screen after capture. If delivery is uncertain, check the Muse thread before retrying. See [Delivery modes and status](docs/technical-guide.md#delivery-modes-and-status) for recovery options.
 
+
+## Optional filters and health monitoring
+
+Open **Capture new messages → Optional capture filters and alerts**. Author names are matched exactly (case-insensitive, comma separated); keywords are literal case-insensitive phrases, any of which can match. When both are configured, both must match. Capture filters apply to new posts only, not existing queue entries. Unknown authors are excluded when author filtering is active. Leave the filters blank to retain existing behavior.
+
+The toolbar badge shows **ON** (healthy capture), a waiting count, **OFF** (paused), or **!** (degraded). Desktop alerts are optional and require Chrome's notification permission. In the popup, compare mounted message rows with identified rows and extracted text counts. Image-only posts are intentionally excluded, so the text count need not equal the identified count. The watchdog checks for a heartbeat older than 10 seconds and blocked automatic delivery; while Chrome's service worker sleeps, its 30-second alarm is the fallback. Sleeping/discarded tabs or a stopped browser cannot guarantee immediate alerts.
 
 ## Recovering from a stuck control selection
 

@@ -1,3 +1,13 @@
+# Release candidate audit: 0.2.3
+
+- 141 automated tests passed (115 baseline tests plus 26 new checks); version consistency check passed.
+- Synthetic source clock measured 91 ms from whole-row mutation to capture request (16 ms batch + 75 ms settle), not an end-to-end browser latency measurement.
+- Coverage includes fragmented posts, 1.8 s cap, no stable-heartbeat storage writes or full row extraction, seen deltas, split storage, source and worker filters, independent selector diagnostics, durable journal recovery and target validation, editor insertion fallbacks, microphone safety, watchdog status and optional generic notification.
+- Browser smoke was attempted, but the installed Chromium launcher points to a missing Chromium binary. Live Muse and real-browser timing are not verified. No actual Discord or Muse messages were sent in this audit.
+- The Muse composer remains the only destination in this release. No OCR or direct trading route was added. The multi-provider release candidate is unchanged.
+
+---
+
 # Picker-lock recovery patch (0.2.2)
 
 - 115 automated Node tests passed, including three new picker-lock regression tests: manual cancellation, automatic expiry, and rejecting selection during active delivery.

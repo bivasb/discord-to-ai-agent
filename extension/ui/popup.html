@@ -5,7 +5,7 @@
   <title>Discord to AI Agent</title><link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.2</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
+  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.3</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
   <aside id="delivery-banner" role="status" aria-live="polite"><strong id="delivery-title">Loading delivery settings…</strong><p id="delivery-detail"></p></aside>
   <main>
     <section>
@@ -33,6 +33,17 @@
       <p>Keep the selected Discord channel at its newest messages. Existing posts, edits, and image-only posts are excluded. Identical text from the same or an unknown author within two seconds is suppressed.</p>
       <div class="buttons"><button id="start">Start capture</button><button id="pause" class="secondary">Pause</button></div>
       <p id="status" role="status">Loading…</p><p id="heartbeat" class="muted"></p>
+      <p id="health" class="diagnostic" role="status"></p>
+      <p id="metrics" class="muted"></p>
+      <details><summary>Optional capture filters and alerts</summary>
+        <label for="filter-authors">Authors (exact names, comma separated)</label>
+        <input id="filter-authors" type="text" placeholder="Leave empty for all authors">
+        <label for="filter-keywords">Keywords or phrases (any, comma separated)</label>
+        <input id="filter-keywords" type="text" placeholder="Leave empty for all text">
+        <p class="muted">Both filters must match when set. Only new captures are affected; the existing queue is unchanged. Unknown authors are excluded when author filtering is active.</p>
+        <button id="save-filters" class="secondary">Save capture filters</button>
+        <label class="check"><input id="health-notify" type="checkbox"> Desktop alerts for relay problems</label>
+      </details>
     </section>
     <section>
       <div class="section-heading"><h2>Saved queue</h2><span id="counts" class="muted"></span></div>

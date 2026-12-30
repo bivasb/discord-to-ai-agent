@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__mdcTarget === '0.2.2') return;
-  globalThis.__mdcTarget = '0.2.2';
+  if (globalThis.__mdcTarget === '0.2.3') return;
+  globalThis.__mdcTarget = '0.2.3';
   const dom = globalThis.__mdcDom;
   const receipts = new Map();
   function record(id,result) {
@@ -13,8 +13,13 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function deliver(message) {
-    if (message.version !== '0.2.2') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
+    if (message.version !== '0.2.3') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh Muse.'};
     const receipt = receipts.get(message.id);
+    if (typeof message.attemptId !== 'string' || !message.attemptId) return {status:'blocked',note:'Missing durable delivery reservation. Reload the extension.'};
+    const journal = async (phase, details={}) => {
+      const reply=await chrome.runtime.sendMessage({type:'DELIVERY_RECEIPT',version:'0.2.3',id:message.id,attemptId:message.attemptId,phase,...details});
+      if(!reply?.ok)throw new Error(reply?.error||'Cannot persist delivery receipt; no unverified Send is allowed.');
+    };
     if (receipt && !(receipt.status === 'staged' && message.resumeStaged)) return receipt;
     if (location.href !== message.target.url) return {status:'blocked',note:'Muse is no longer on the selected thread.'};
     if (working) return {status:'blocked',note:'A delivery is already running; waiting for it to finish.'};
@@ -38,10 +43,11 @@
       ? `The Muse composer contains a draft (${draft.text.length} characters). Check Muse connection first.`
       : 'The Muse composer contains media or an embedded item.'};
     working = true;
-    let clicked = false;
+    let clicked = false, watch;
     let emptySignatures = message.emptySignatures || receipt?.emptySignatures || [];
     let insertionAttempted = Boolean(message.resumeStaged);
-    const stage = note => {
+    const stage = async note => {
+      await journal('staged',{emptySignatures});
       const result = {status:'staged',note,emptySignatures};
       record(message.id,result);
       return result;
@@ -50,13 +56,20 @@
       if (location.href !== message.target.url) throw new Error('The Muse thread changed. Check delivery before continuing.');
       return dom.composer(message.target.inputSelector);
     };
-    const exact = el => el.isConnected && !dom.inputState(el).hasRichContent && dom.readInput(el) === expected;
+    const exact = el => { const draft=dom.inputState(el);return el.isConnected&&!draft.hasRichContent&&draft.text===expected; };
     try {
+      if (!message.resumeStaged) emptySignatures = dom.emptySendSignatures(message.target.sendSelector,input);
+      // Persist the no-return boundary before editing. A worker restart can
+      // retire a reserved attempt without risking an unexpected later click.
+      await journal('preparing');
+      const live = currentInput(), before=dom.inputState(live);
+      if (live!==input || dom.busy() || before.hasRichContent || (message.resumeStaged ? before.text!==expected : !!before.text))
+        throw new Error('Composer changed while reserving delivery; nothing was clicked.');
       if (!message.resumeStaged) {
-        emptySignatures = dom.emptySendSignatures(message.target.sendSelector,input);
         insertionAttempted = true;
         dom.setInput(input,message.text);
       }
+      watch = dom.watchControls?.(input,message.target.sendSelector);
       let send, previousControl = null, previousSignature = '', previousInput = null;
       let consecutiveText = 0;
       let why = 'Waiting for Muse to process the inserted text.';
@@ -65,7 +78,7 @@
       // retained by the live composer AND a positively identified Send state
       // that is distinct from any enabled empty-composer control.
       while (Date.now() < readyDeadline) {
-        await wait(100);
+        await (watch?.next?.() || wait(100));
         const current = currentInput();
         if (!exact(current)) {
           consecutiveText = 0; previousControl = null; previousInput = null;
@@ -75,20 +88,22 @@
         consecutiveText = current === previousInput ? consecutiveText + 1 : 1;
         previousInput = current;
         if (message.mode === 'fill' && consecutiveText >= 2) {
-          return stage('Text is in the Muse composer. Use Send filled message, or send manually and mark complete.');
+          return await stage('Text is in the Muse composer. Use Send filled message, or send manually and mark complete.');
         }
-        if (dom.busy()) {
+        if (dom.busy(current,watch?.scope)) {
           previousControl = null;
           why = 'Muse is responding or recording. The text is staged.';
           continue;
         }
         try {
+          dom.beginControlRead?.(watch);
           const candidate = dom.sendButton(message.target.sendSelector,current,message.target.sendSignature,emptySignatures);
           const signature = dom.controlInfo(candidate).signature;
           // Wait for the same ready control and exact text across two polls;
           // never click during asynchronous editor/control replacement.
           if (consecutiveText >= 2 && candidate === previousControl && signature === previousSignature) {
-            // Re-resolve synchronously at the exact point of activation.
+            // Re-resolve without cached icon geometry.
+            dom.endControlRead?.();
             const finalInput = currentInput();
             if (!exact(finalInput) || finalInput !== current || dom.busy()) {
               previousControl = null; continue;
@@ -101,20 +116,27 @@
             break;
           }
           previousControl = candidate; previousSignature = signature;
-        } catch (error) { why = error.message; previousControl = null; }
+        } catch (error) { why = error.message; previousControl = null; } finally { dom.endControlRead?.(); }
       }
       if (!send) {
         const current = currentInput();
-        if (exact(current)) return stage(`${why} No control clicked; waiting safely with the text staged.`);
+        if (exact(current)) return await stage(`${why} No control clicked; waiting safely with the text staged.`);
         const remaining = dom.inputState(current);
         if (!remaining.text && !remaining.hasRichContent) return {status:'blocked',note:'Muse did not retain the inserted text; no Send was attempted.'};
         throw new Error('Muse composer text changed during insertion. Nothing was sent; check the draft.');
       }
       // Record uncertainty before clicking. Only this line can activate a
       // control, and it is reached exclusively after all readiness checks.
+      const expectedSignature=dom.controlInfo(send).signature;
+      await journal('clicking');
+      const finalInput=currentInput();
+      if(!exact(finalInput)||dom.busy()) throw new Error('Composer or Send changed before activation. Check Muse; no click attempted.');
+      const verified=dom.sendButton(message.target.sendSelector,finalInput,message.target.sendSignature,emptySignatures);
+      if(verified!==send||dom.controlInfo(verified).signature!==expectedSignature||!exact(finalInput)||dom.busy())
+        throw new Error('Send control changed before activation. Check Muse; no click attempted.');
       record(message.id,{status:'review',note:'Send was activated. Check Muse before retrying.'});
       clicked = true;
-      send.click();
+      verified.click();
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
         await wait(100);
@@ -124,6 +146,7 @@
         const cleared = dom.inputState(current);
         if (current.isConnected && !cleared.text && !cleared.hasRichContent) {
           const result = {status:'submitted',note:'Verified Send activated and the composer cleared. This is a UI acknowledgment, not a server receipt.'};
+          await journal('submitted');
           record(message.id,result);
           return result;
         }
@@ -138,7 +161,7 @@
       const result = {status:clicked || insertionAttempted ? 'review':'blocked',note:error.message};
       if (result.status === 'review') record(message.id,result);
       return result;
-    } finally { working = false; }
+    } finally { watch?.dispose?.(); working = false; }
   }
 
   function inspect(target) {
@@ -250,7 +273,7 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === 'TARGET_PING') {
-      sendResponse({version:'0.2.2'});
+      sendResponse({version:'0.2.3'});
     }
     if (message.type === 'TARGET_INSPECT') {
       try { sendResponse({ok:true, diagnostic:inspect(message.target)}); }
