@@ -14,30 +14,62 @@ async function state() {
     loaded = (async () => {
       await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
       const values = await chrome.storage.local.get([STORAGE_KEY,...Object.values(STORAGE_KEYS)]);
+      const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
       const meta = values[STORAGE_KEYS.meta];
-      const fresh = meta?.storageSchema === STORAGE_SCHEMA;
-      const incomplete = fresh && (!values[STORAGE_KEYS.config]?.config || !Array.isArray(values[STORAGE_KEYS.queue]) || !Array.isArray(values[STORAGE_KEYS.seen]) || !values[STORAGE_KEYS.journal]);
+      // Split data is evidence of migration even if its metadata was lost.
+      const hasSplit = Object.values(STORAGE_KEYS).some(key => Object.hasOwn(values,key) && values[key] !== undefined);
+      const validMeta = object(meta) && meta.storageSchema === STORAGE_SCHEMA
+        && Number.isSafeInteger(meta.revision) && meta.revision >= 0;
+      const savedConfig = values[STORAGE_KEYS.config];
+      const validConfig = object(savedConfig) && object(savedConfig.config) && object(savedConfig.config.target)
+        && object(savedConfig.session) && Array.isArray(savedConfig.session.baseline)
+        && typeof savedConfig.session.epoch === 'string' && Number.isFinite(savedConfig.session.startedAt);
+      const validQueue = Array.isArray(values[STORAGE_KEYS.queue]);
+      const validSeen = Array.isArray(values[STORAGE_KEYS.seen]);
+      const validJournal = object(values[STORAGE_KEYS.journal]);
+      const incomplete = hasSplit && !(validMeta && validConfig && validQueue && validSeen && validJournal);
       let result;
       if (incomplete) {
-        // Never brick the relay over one missing section. Rebuild from the
-        // legacy snapshot when one survives, then overlay every split
-        // section that did survive, so a damaged key loses as little as
-        // possible and the controls stay usable.
-        const base = values[STORAGE_KEY] ? migrateState(values[STORAGE_KEY]) : initialState();
-        if (values[STORAGE_KEYS.config]?.config) {
-          base.config = {...base.config,...values[STORAGE_KEYS.config].config};
-          if (values[STORAGE_KEYS.config].session) base.session = values[STORAGE_KEYS.config].session;
+        const defaults = initialState();
+        const legacy = object(values[STORAGE_KEY]) ? structuredClone(values[STORAGE_KEY]) : {};
+        // Preserve every surviving split section. The legacy snapshot is only
+        // used for sections that have actually gone missing.
+        const base = {...defaults,...legacy,...(object(meta) ? meta : {})};
+        const config = object(savedConfig?.config) ? savedConfig.config
+          : object(legacy.config) ? legacy.config : {};
+        base.config = {...defaults.config,...config,
+          target:{...defaults.config.target,...(object(config.target) ? config.target : {})},
+          enabled:false};
+        const session = object(savedConfig?.session) ? savedConfig.session : legacy.session;
+        base.session = object(session) && Array.isArray(session.baseline) && typeof session.epoch === 'string'
+          && Number.isFinite(session.startedAt) ? session : defaults.session;
+        base.queue = structuredClone(validQueue ? values[STORAGE_KEYS.queue]
+          : Array.isArray(legacy.queue) ? legacy.queue : []);
+        base.seen = validSeen ? values[STORAGE_KEYS.seen] : Array.isArray(legacy.seen) ? legacy.seen : [];
+        base.journal = validJournal ? values[STORAGE_KEYS.journal] : object(legacy.journal) ? legacy.journal : {};
+        base.activity = Array.isArray(base.activity) ? base.activity : [];
+        base.revision = Number.isSafeInteger(meta?.revision) && meta.revision >= 0 ? meta.revision : 0;
+        base.seenSerial = Number.isSafeInteger(base.seenSerial) ? base.seenSerial : base.seen.length;
+        // A stale pending snapshot must not overrule a surviving Send receipt.
+        // Only an exact attempt/destination match proves completion. All other
+        // unfinished records need review, including after capture is restarted.
+        for (const item of base.queue) {
+          if (['submitted','skipped'].includes(item.status)) continue;
+          const receipt = base.journal[item.id];
+          if (receipt?.phase === 'submitted' && typeof receipt.attemptId === 'string' && receipt.attemptId
+            && typeof receipt.target === 'string' && receipt.target && reconcileReceipt(item,receipt)) continue;
+          item.status = 'review';
+          item.note = 'Storage recovery: delivery history is incomplete. Check Muse before retrying.';
+          item.nextAttemptAt = 0;
         }
-        if (Array.isArray(values[STORAGE_KEYS.queue])) base.queue = values[STORAGE_KEYS.queue];
-        if (Array.isArray(values[STORAGE_KEYS.seen])) base.seen = values[STORAGE_KEYS.seen];
-        if (values[STORAGE_KEYS.journal]) base.journal = values[STORAGE_KEYS.journal];
         result = migrateState(base);
-        result.sourceStatus = 'Relay storage was incomplete. Recovered what survived; check the queue and reconnect tabs if needed.';
-        addActivity(result,'Storage recovery: a saved section was missing, so the relay loaded what survived instead of failing.','warning');
+        result.config.enabled = false;
+        result.sourceStatus = 'Relay storage was incomplete. Capture paused; review the recovered queue before sending.';
+        addActivity(result,'Storage recovery: surviving sections retained; uncertain items held for review.','warning');
       } else {
-        result = migrateState(fresh ? {...meta,...values[STORAGE_KEYS.config],
-          queue:values[STORAGE_KEYS.queue] || [],seen:values[STORAGE_KEYS.seen] || [],
-          journal:values[STORAGE_KEYS.journal] || {}} : values[STORAGE_KEY]);
+        result = migrateState(hasSplit ? {...meta,...savedConfig,
+          queue:values[STORAGE_KEYS.queue],seen:values[STORAGE_KEYS.seen],
+          journal:values[STORAGE_KEYS.journal]} : values[STORAGE_KEY]);
       }
       await save(result,sections);
       // The legacy key is kept as the migration snapshot. It is the fallback

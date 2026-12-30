@@ -1,3 +1,14 @@
+# P1 regression audit: 0.2.5
+
+- 163 automated tests pass: the 146 tests in reviewed v0.2.4 plus 17 new regression tests.
+- The original reproductions now pass: stale legacy pending replay, unsaved update rejected as duplicate, late edits during an in-flight capture, heartbeat cancellation of pending edits, and missing metadata overwriting a surviving queue.
+- Additional tests cover each missing split section, malformed section containers, matching/mismatched submitted receipts, ambiguous journal phases, another worker reload, failed recovery writes, multiple coalesced edits, text reversions, failed capture retries, and old-session acknowledgments.
+- Recovery conservatively pauses capture and holds uncertain unfinished records for review. Healthy complete same-version storage keeps its normal behavior.
+- Version consistency and JavaScript syntax checks pass. Browser smoke remains blocked by the missing Chromium executable; no signed-in Muse send has been validated for this patch.
+- Scope is the four P1 findings. The P2 editor fallback issue and informational-only filter behavior remain open. No OCR or direct trading route is added.
+
+---
+
 # Release candidate audit: 0.2.3
 
 - 141 automated tests passed (115 baseline tests plus 26 new checks); version consistency check passed.

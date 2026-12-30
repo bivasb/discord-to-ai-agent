@@ -8,7 +8,7 @@ export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.4";
+export const VERSION = "0.2.5";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
@@ -196,14 +196,16 @@ export function acceptMessage(state, raw, now = Date.now()) {
   // author edits it, update the saved copy instead of discarding the complete
   // text as a duplicate. Anything already dispatching, staged, submitted or
   // skipped is final and stays a duplicate.
-  const waiting = state.queue.find(x => x.id === id && x.status === 'pending');
-  if (waiting) {
+  const waitingIndex = state.queue.findIndex(x => x.id === id && x.status === 'pending');
+  if (waitingIndex !== -1) {
+    const waiting = {...state.queue[waitingIndex]};
     const author = cleanText(raw.author).slice(0, 200) || 'Unknown author';
     if (waiting.text === text && waiting.author === author) return {accepted: false, reason: 'duplicate'};
     waiting.text = text;
     waiting.author = author;
     waiting.capturedAt = now;
     if (matchesFilter({text,author},state.config)) delete waiting.filteredOut; else waiting.filteredOut = true;
+    state.queue[waitingIndex] = waiting;
     return {accepted: true, updated: true, message: waiting};
   }
   if (createdAt <= (state.seenBefore || 0) || state.session.baseline.includes(id) || state.seen.includes(id) || state.queue.some(x => x.id === id)) return {accepted: false, reason: 'duplicate'};

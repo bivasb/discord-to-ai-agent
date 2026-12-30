@@ -1,6 +1,6 @@
 # Discord Automation for Muse
 
-Version 0.2.4 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
+Version 0.2.5 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
 
 The extension reads Discord's page elements and operates Muse's chat composer. It uses no OCR, AI model, relay server, Discord account token, or trading API. Capturing and queuing happen on your computer. Clicking Send transmits the selected message text to Muse through your signed-in browser session.
 
@@ -62,7 +62,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 - Waits when a recognizable Stop response control is present or the composer already contains a draft.
 - Leaves uncertain deliveries for manual review instead of automatically sending them again.
 
-## Update an existing installation to 0.2.4
+## Update an existing installation to 0.2.5
 
 1. Replace the project files in the same folder you originally loaded. Keep the folder path unchanged.
 2. In `chrome://extensions`, click **Reload** on the existing extension. Do not remove it or load a second copy; the existing extension's local queue should remain attached to that installation.
@@ -232,7 +232,7 @@ python3 scripts/package-project.py
 - [Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
 
 
-## 0.2.4 internals and recovery
+## 0.2.5 internals and recovery
 
 ### Incremental capture
 
@@ -242,7 +242,7 @@ Author and keyword filters are optional and matched case-insensitively in the wo
 
 ### Storage and delivery journal
 
-The legacy monolithic key is migrated in one multi-key storage write to config/session, queue, seen IDs, journal and metadata keys. The legacy key is retained afterwards as the migration snapshot and as a recovery fallback. Queue and seen changes are committed together before accepting a capture; routine heartbeats write nothing and use a monotonic seen cursor to request only new IDs (full snapshot on session/reload or cursor reset). Queue mutations and journal changes remain serialized. Do not delete or manually edit the split keys. If a split section is ever missing or damaged, the worker no longer refuses to load: it rebuilds from the legacy snapshot when one survives, overlays every split section that did survive, marks the status as recovered, and leaves the controls usable so the queue can be inspected and repaired.
+The legacy monolithic key is migrated in one multi-key storage write to config/session, queue, seen IDs, journal and metadata keys. The legacy key is retained afterwards as the migration snapshot and as a recovery fallback. Queue and seen changes are committed together before accepting a capture; routine heartbeats write nothing and use a monotonic seen cursor to request only new IDs (full snapshot on session/reload or cursor reset). Queue mutations and journal changes remain serialized. Do not delete or manually edit the split keys. If metadata or another split section is missing, the worker recognizes the surviving split data instead of treating the profile as a fresh installation. Surviving sections take precedence over the legacy snapshot. Recovery pauses capture and places unfinished records in review unless a submitted receipt exactly matches the saved attempt and destination. A stale legacy pending copy cannot automatically replay. This review requirement persists across reloads and restarting capture; inspect Muse before completing or retrying a record. Missing text cannot be reconstructed when no surviving copy exists.
 
 The queue reservation persists an attempt ID and exact destination. The receiver must persist **preparing** before editing, **clicking** before activating Send, and **submitted** only after seeing the composer clear. If a reply or receiver disappears, a durable submitted receipt restores completion, a reserved-but-never-started attempt can retry, and a durable staged receipt restores the exact draft. An interrupted preparing or clicking phase remains in review because the draft or send may be uncertain. A composer clear is still a UI acknowledgment, not a server receipt or an exactly-once guarantee. Strict queue ordering remains deliberate; use the optional filter flags to spot unrelated traffic in the queue rather than bypass uncertain sends.
 
@@ -253,3 +253,12 @@ The native insertText command, the path the previous release was verified on, is
 ### Version and testing
 
 The manifest is the canonical version. `npm run sync-version` generates the stamps in the worker/core and classic scripts from it; `npm test` rejects a mismatched checkout. Packaging also synchronizes version stamps. No build is needed to run the checked-in extension. After upgrading, reload the existing extension, refresh both tabs, and reconnect; capture is paused automatically. Live browser testing remains required before unattended operation. The prior v0.2.2 commit is linked in the README. Export and preserve the queue before upgrade; on rollback, v0.2.2 reads the legacy snapshot kept from migration time, not changes made afterwards in the split storage, so do not assume recent pending records will carry over or automatically replay them.
+
+
+### P1 fixes in 0.2.5
+
+The source tracks the acknowledged text/author fingerprint separately from the newest observed version of each message. Only one capture request per ID is in flight. Edits observed during that request are coalesced and sent after acknowledgment; failures retain the newest version for heartbeat retry. Seen-ID syncs acknowledge identity only and cannot delete newer text. Session changes invalidate old in-flight acknowledgments. This does not change the rule that dispatching, staged, submitted and skipped records are final.
+
+Pending queue updates replace a copied item in the candidate queue. The live state is published only after its storage write succeeds, so a quota failure cannot leave an unsaved edit looking like a duplicate on retry.
+
+The P2 editor fallback issue and flag-only filter behavior identified in review remain outside this P1 patch. Filter mismatches can still be automatically forwarded in automatic-send mode; the flag is informational. Live browser validation is still required.

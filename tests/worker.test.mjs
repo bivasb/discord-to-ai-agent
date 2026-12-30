@@ -431,3 +431,139 @@ test('watchdog visibly flags a stale source and sends an opt-in generic notifica
   assert.equal(h.badges.at(-1),'!');assert.equal(h.notifications.length,1);
   assert.match(h.notifications[0].message,/heartbeat stale/);assert.ok(!h.notifications[0].message.includes(sourceUrl));
 });
+
+test('P1 regression: failed pending update must remain retryable',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const first=await h.capture('Partial message'),epoch=(await h.state()).session.epoch;
+  const update={type:'CAPTURE',id:first.id,text:'Complete message',author:'Test',epoch};
+  h.failNextSave();const failed=await h.request(update,h.source);
+  const live=(await h.state()).queue[0].text,disk=h.storage[STORAGE_KEYS.queue][0].text;
+  assert.equal(failed.ok,false);assert.match(failed.error,/quota/);
+  assert.equal(live,'Partial message');assert.equal(disk,'Partial message');
+  const retry=await h.command(update,h.source);assert.equal(retry.result.updated,true);
+  assert.equal(h.storage[STORAGE_KEYS.queue][0].text,'Complete message');
+});
+test('P1 regression: storage recovery must not replay legacy pending over submitted receipt',async()=>{
+  const s=initialState(),now=Date.now(),id=idAt(now,8);
+  s.config.enabled=true;s.config.mode='send';s.config.includeMetadata=false;
+  s.config.source={tabId:1,url:sourceUrl};s.config.target={tabId:2,url:targetUrl};
+  s.session={epoch:'active',startedAt:now-1000,baseline:[]};
+  const legacy=structuredClone(s);legacy.extensionVersion='0.2.2';
+  legacy.queue=[{id,text:'Already submitted',author:'Test',createdAt:now,capturedAt:now,sourceUrl,status:'pending',note:''}];
+  const {config,session,queue,seen,journal,...meta}=s;
+  const h=await harness({museDiscordComms:legacy,[STORAGE_KEYS.meta]:{...meta,storageSchema:1},
+    [STORAGE_KEYS.config]:{config,session},[STORAGE_KEYS.seen]:[id],
+    [STORAGE_KEYS.journal]:{[id]:{phase:'submitted',attemptId:'completed',target:targetUrl,at:now}}});
+  const before=await h.state();h.listeners.alarm({name:'mdc-delivery'});await h.settle();
+  const sends=h.messages.filter(x=>x.type==='DELIVER');
+  assert.equal(sends.length,0);
+  assert.equal(before.config.enabled,false);assert.equal(before.queue[0].status,'review');
+  await h.command({type:'START'});await h.settle();
+  assert.equal(h.messages.filter(x=>x.type==='DELIVER').length,0);
+  assert.equal((await h.command({type:'DELIVER_NEXT',mode:'send'})).outcome.status,'held');
+});
+test('P1 regression: missing meta must preserve surviving split queue',async()=>{
+  const s=initialState(),now=Date.now();
+  const item={id:idAt(now,9),text:'Keep this',author:'Test',status:'pending',createdAt:now,capturedAt:now,sourceUrl};
+  const h=await harness({[STORAGE_KEYS.config]:{config:s.config,session:s.session},
+    [STORAGE_KEYS.queue]:[item],[STORAGE_KEYS.seen]:[item.id],[STORAGE_KEYS.journal]:{}});
+  const s2=await h.state();
+  assert.equal(s2.queue.length,1);
+});
+
+function recoverySeed(){
+  const s=initialState(),now=Date.now();
+  s.config.enabled=true;s.config.mode='send';s.config.includeMetadata=false;
+  s.config.source={tabId:1,url:sourceUrl};s.config.target={tabId:2,url:targetUrl};
+  s.session={epoch:'same-session',startedAt:now-1000,baseline:[]};
+  s.revision=20;s.seenSerial=3;
+  s.queue=['pending','dispatching','submitted'].map((status,i)=>({
+    id:idAt(now,i),text:'Retained record '+i,author:'Test',createdAt:now,capturedAt:now,
+    sourceUrl,status,note:'',attemptId:'attempt-'+i,deliveryTarget:targetUrl
+  }));
+  s.seen=s.queue.map(x=>x.id);
+  s.journal[s.queue[1].id]={phase:'submitted',attemptId:'attempt-1',target:targetUrl,at:now};
+  const {config,session,queue,seen,journal,...meta}=s;
+  const legacy=structuredClone(s);
+  legacy.extensionVersion='0.2.2';
+  legacy.queue=legacy.queue.map(x=>({...x,text:'Old migration snapshot',status:'pending'}));
+  return {s,values:{museDiscordComms:legacy,[STORAGE_KEYS.meta]:{...meta,storageSchema:1},
+    [STORAGE_KEYS.config]:{config,session},[STORAGE_KEYS.queue]:queue,
+    [STORAGE_KEYS.seen]:seen,[STORAGE_KEYS.journal]:journal}};
+}
+test('every missing split section pauses delivery, preserves surviving data, and survives another reload',async()=>{
+  for(const missing of Object.values(STORAGE_KEYS)){
+    const {s,values}=recoverySeed();delete values[missing];
+    const h=await harness(values),recovered=await h.state();
+    assert.equal(recovered.config.enabled,false,missing);
+    assert.equal(recovered.queue.length,3,missing);
+    if(missing!==STORAGE_KEYS.queue)assert.equal(recovered.queue[0].text,s.queue[0].text,missing);
+    if(missing!==STORAGE_KEYS.seen)assert.deepEqual(Array.from(recovered.seen),s.seen,missing);
+    assert.equal(recovered.queue[0].status,'review',missing);
+    assert.equal(recovered.queue[1].status,'submitted',missing);
+    const queueBefore=structuredClone(recovered.queue);
+    h.listeners.alarm({name:'mdc-delivery'});await h.settle();
+    assert.equal(h.messages.filter(x=>x.type==='DELIVER').length,0,missing);
+    const again=await harness(h.storage);
+    assert.deepEqual(Array.from((await again.state()).queue),Array.from(queueBefore),missing);
+  }
+});
+test('missing metadata without a legacy snapshot retains config, queue, seen, and journal',async()=>{
+  const {s,values}=recoverySeed();delete values.museDiscordComms;delete values[STORAGE_KEYS.meta];
+  const h=await harness(values),recovered=await h.state();
+  assert.equal(recovered.config.source.url,s.config.source.url);
+  assert.equal(recovered.config.target.url,s.config.target.url);
+  assert.equal(recovered.config.enabled,false);
+  assert.deepEqual(Array.from(recovered.seen),s.seen);
+  assert.equal(recovered.journal[s.queue[1].id].phase,'submitted');
+  assert.equal(recovered.queue[1].status,'submitted');
+  assert.equal(h.storage[STORAGE_KEYS.queue][0].text,s.queue[0].text);
+});
+test('malformed split sections use recovery without discarding a valid queue',async()=>{
+  for(const [key,bad] of [[STORAGE_KEYS.meta,{}],[STORAGE_KEYS.meta,null],[STORAGE_KEYS.config,{}],[STORAGE_KEYS.seen,null],[STORAGE_KEYS.journal,[]]]){
+    const {s,values}=recoverySeed();values[key]=bad;
+    const h=await harness(values),recovered=await h.state();
+    assert.equal(recovered.config.enabled,false,key);
+    assert.equal(recovered.queue.length,3,key);
+    assert.equal(recovered.queue[0].text,s.queue[0].text,key);
+    assert.equal(recovered.queue[0].status,'review',key);
+  }
+});
+test('recovery preserves uncertain clicks for review instead of resurrecting pending items',async()=>{
+  for(const phase of ['reserved','preparing','clicking','staged']){
+    const {s,values}=recoverySeed();delete values[STORAGE_KEYS.meta];
+    values[STORAGE_KEYS.journal][s.queue[1].id].phase=phase;
+    const h=await harness(values),recovered=await h.state();
+    assert.equal(recovered.config.enabled,false,phase);
+    assert.equal(recovered.queue[1].status,'review',phase);
+    await h.command({type:'START'});await h.settle();
+    assert.equal(h.messages.filter(x=>x.type==='DELIVER').length,0,phase);
+  }
+});
+test('recovery rejects submitted receipts whose attempt or destination does not match',async()=>{
+  for(const change of [{attemptId:'wrong'},{target:'https://muse.ai/thread/other'},{attemptId:undefined,target:undefined}]){
+    const {s,values}=recoverySeed();delete values[STORAGE_KEYS.meta];
+    Object.assign(values[STORAGE_KEYS.journal][s.queue[1].id],change);
+    if(change.attemptId===undefined){delete values[STORAGE_KEYS.queue][1].attemptId;delete values[STORAGE_KEYS.queue][1].deliveryTarget;}
+    const h=await harness(values);
+    assert.equal((await h.state()).queue[1].status,'review');
+  }
+});
+test('failed recovery write does not erase the surviving stored queue or legacy snapshot',async()=>{
+  const {s,values}=recoverySeed();delete values[STORAGE_KEYS.meta];
+  const h=await harness(values);h.failNextSave();
+  const failed=await h.request({type:'GET_STATE'});
+  assert.equal(failed.ok,false);
+  assert.deepEqual(h.storage[STORAGE_KEYS.queue],s.queue);
+  assert.deepEqual(h.storage.museDiscordComms,values.museDiscordComms);
+  const retry=await h.state();assert.equal(retry.queue[0].text,s.queue[0].text);
+  assert.equal(retry.config.enabled,false);
+});
+test('healthy same-version split state does not unnecessarily pause capture or hold pending messages',async()=>{
+  const {s,values}=recoverySeed();
+  const h=await harness(values),loaded=await h.state();
+  assert.equal(loaded.config.enabled,true);
+  assert.equal(loaded.queue[0].status,'pending');
+  assert.equal(loaded.queue[1].status,'submitted');
+  assert.equal(loaded.queue[0].text,s.queue[0].text);
+});

@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.2.4';
+  const VERSION = '0.2.5';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
@@ -11,7 +11,8 @@
   // live in the worker, never here: this script must not discard a post, but
   // a changed text for a known ID is a late fragment or an edit and must be
   // handed over again so the queued copy can be updated.
-  const sentText=new Map();
+  const sentText=new Map(),inFlight=new Map();
+  const fingerprint=item=>JSON.stringify([item.text,item.author||'']);
   const request=payload=>chrome.runtime.sendMessage(payload);
   const currentPage=()=>config?.source?.url===location.href;
   const idTime=id=>Number((BigInt(id)>>22n)+1420070400000n);
@@ -19,40 +20,66 @@
     for(const entry of pending.values()) clearTimeout(entry.timer);
     pending.clear();
   }
+  function schedule(id,entry) {
+    clearTimeout(entry.timer);
+    const now=Date.now();
+    entry.timer=setTimeout(()=>flush(id),Math.min(
+      Math.max(0,SETTLE_MS-(now-entry.lastAt)),Math.max(0,MAX_FRAGMENT_MS-(now-entry.firstAt))));
+  }
   async function flush(id) {
     const entry=pending.get(id);
-    if(!entry||entry.sending||!config?.enabled||!currentPage()||disposed) return;
+    if(!entry||inFlight.has(id)||!config?.enabled||!currentPage()||disposed)return;
     const capturedEpoch=epoch;
-    entry.sending=true;
+    // Keep the acknowledged version separate from the latest observed version.
+    // DOM changes during an await can replace pending without touching this request.
+    pending.delete(id);
+    const flight={item:entry.item,entry,epoch:capturedEpoch};
+    inFlight.set(id,flight);
+    let acknowledged=false;
     try {
-      const reply=await request({type:'CAPTURE',...entry.item,epoch:capturedEpoch,version:VERSION});
-      if(disposed||epoch!==capturedEpoch||pending.get(id)!==entry)return;
+      const reply=await request({type:'CAPTURE',...flight.item,epoch:capturedEpoch,version:VERSION});
+      if(disposed||epoch!==capturedEpoch||inFlight.get(id)!==flight)return;
       if(!reply?.ok)throw new Error(reply?.error||'Could not save the message.');
       const reason=reply.result.reason;
-      if(reason==='queue-full'){entry.sending=false;return;}
-      pending.delete(id);
-      if(reply.result.accepted||['duplicate','duplicate-content','text-too-long','invalid-id','outside-session'].includes(reason)){seen.add(id);sentText.set(id,entry.item.text);}
-    } catch {if(pending.get(id)===entry)entry.sending=false;}
+      acknowledged=reply.result.accepted||['duplicate','duplicate-content','text-too-long','invalid-id','outside-session'].includes(reason);
+      if(acknowledged){
+        seen.add(id);sentText.set(id,fingerprint(flight.item));
+        const latest=pending.get(id);
+        if(latest&&fingerprint(latest.item)===fingerprint(flight.item)){
+          clearTimeout(latest.timer);pending.delete(id);
+        }
+      }
+    } catch { /* Keep the newest version for the heartbeat retry. */ }
+    finally {
+      if(inFlight.get(id)===flight){
+        inFlight.delete(id);
+        if(!disposed&&epoch===capturedEpoch&&(config===null||config.enabled&&currentPage())){
+          if(!acknowledged&&!pending.has(id))pending.set(id,entry);
+          const latest=pending.get(id);
+          // Queue-full/storage failures use the existing heartbeat backoff.
+          // Only a successful acknowledgment releases an immediate follow-up.
+          if(acknowledged&&latest)schedule(id,latest);
+        }
+      }
+    }
   }
   function remember(item,row) {
     if(item.text)extracted.add(item.id);
     if(!config?.enabled||!currentPage()||idTime(item.id)<startedAt-1000||idTime(item.id)<=seenBefore)return;
-    // Known IDs are skipped only when the text is unchanged. An ID learned
-    // from a baseline or a prior session has no recorded text, so its edits
-    // stay skipped; an ID captured this session re-enters when its text
-    // changes, and the worker decides whether the queue may still update.
-    if(seen.has(item.id)&&(!sentText.has(item.id)||sentText.get(item.id)===item.text))return;
-    const old=pending.get(item.id);
-    if(old?.sending)return;
+    const old=pending.get(item.id),flight=inFlight.get(item.id),key=fingerprint(item);
+    // Baseline IDs remain excluded, but an ID alone cannot acknowledge the
+    // text/author version of a pending update.
+    if(!old&&!flight&&seen.has(item.id)&&(!sentText.has(item.id)||sentText.get(item.id)===key))return;
     if(!item.text){
       if(old&&old.row===row){clearTimeout(old.timer);pending.delete(item.id);}
       return;
     }
-    if(old&&old.item.text===item.text&&old.item.author===item.author)return;
+    if(old&&fingerprint(old.item)===key)return;
+    if(!old&&flight&&fingerprint(flight.item)===key)return;
     if(old)clearTimeout(old.timer);
-    const now=Date.now(),entry={item,row,firstAt:old?.firstAt||now,lastAt:now,sending:false};
+    const now=Date.now(),entry={item,row,firstAt:old?.firstAt||now,lastAt:now};
     pending.set(item.id,entry);
-    entry.timer=setTimeout(()=>flush(item.id),Math.min(SETTLE_MS,Math.max(0,MAX_FRAGMENT_MS-(now-entry.firstAt))));
+    schedule(item.id,entry);
   }
   function scan() {
     if(!list)return;
@@ -69,10 +96,6 @@
       if(!id)continue;
       const item=dom.extract(row,cache);
       if(!item)continue;
-      // A seen ID is only done when its text is unchanged. A changed text is
-      // a late fragment or an edit and goes back through remember(), which
-      // hands it to the worker for a queue update.
-      if(seen.has(id)&&(!sentText.has(id)||sentText.get(id)===item.text))continue;
       const prior=changed.get(id);
       if(!prior||(!prior.item.text&&item.text)||(item.text&&item.author&&!prior.item.author))changed.set(id,{item,row});
     }
@@ -132,13 +155,11 @@
     const changed=epoch!==state.session.epoch;
     config=state.config;epoch=state.session.epoch;startedAt=state.session.startedAt;revision=state.revision;
     seenBefore=state.seenBefore||0;
-    if(changed){seen.clear();sentText.clear();extracted.clear();clearPending();}
+    if(changed){seen.clear();sentText.clear();inFlight.clear();extracted.clear();clearPending();}
     if(seen.size>15000)for(const id of seen)if(idTime(id)<=seenBefore)seen.delete(id);
     while(extracted.size>15000)extracted.delete(extracted.values().next().value);
-    for(const id of [...state.seen,...state.session.baseline]){
-      seen.add(id);const entry=pending.get(id);
-      if(entry){clearTimeout(entry.timer);pending.delete(id);}
-    }
+    // This sync acknowledges identity only. flush() owns version acknowledgments.
+    for(const id of [...state.seen,...state.session.baseline])seen.add(id);
     seenCursor=state.seenCursor??null;
     if(!config.enabled||!currentPage()){stopWatching();clearPending();}
     else if(changed||!watching||!list?.isConnected||dom.messageList()!==list)attach();
@@ -166,7 +187,7 @@
     }finally{polling=false;}
   }
   function dispose(){
-    disposed=true;stopWatching();clearInterval(heartbeat);clearPending();
+    disposed=true;stopWatching();clearInterval(heartbeat);clearPending();inFlight.clear();
     chrome.runtime.onMessage.removeListener(listener);
   }
   globalThis.__mdcSource={version:VERSION,dispose};

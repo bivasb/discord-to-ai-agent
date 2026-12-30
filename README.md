@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.2.4 release candidate · Muse integration · Chrome 120+ · MIT license**
+**0.2.5 release candidate · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -20,18 +20,27 @@ Watch it work end to end. A message posts in Discord on the left, and the extens
 - [Watch the 72 second demo on X](https://x.com/asknaksha/status/2136237925121871967)
 - [Watch the recording here on GitHub](assets/demo.mp4)
 
-## What's new in 0.2.4
+## What's fixed in 0.2.5
+
+- Recovery preserves surviving split-storage sections even when metadata is missing.
+- Incomplete delivery history pauses capture and holds unfinished records for manual review. A submitted journal receipt resolves completion only when the attempt and destination match.
+- Failed edits leave the previously persisted queue intact; retrying can save the newer text.
+- Text and author updates arriving during a capture request survive its acknowledgment and heartbeat ID syncs.
+
+**163 automated tests pass**, including 17 new regression tests for the P1 findings. Live signed-in Muse testing remains pending. After updating, reload the existing extension, refresh Discord and Muse, reconnect both tabs, and start capture. If storage recovery places a message in review, check Muse before marking it complete or retrying.
+
+## Previous improvements (0.2.4)
 
 - ⚡ Faster text capture: 75 ms quiet period for complete messages (plus a short mutation batch), with a 1.8 s cap for changing fragments.
 - 🧩 A late fragment or an edit updates a message still waiting in the queue, instead of the complete text being discarded as a duplicate.
 - 🧠 Incremental extraction from the Discord message list, fallback identifiers, and a per-batch author cache. The canonical message row outranks a structural fallback element with the same ID.
-- 💾 Split local storage, zero routine heartbeat writes, and seen-ID deltas instead of full-list syncs. If a split section is ever lost, the relay recovers what survived instead of failing to load.
+- 💾 Split local storage, zero routine heartbeat writes, and seen-ID deltas instead of full-list syncs. If a split section is ever lost, the relay preserves surviving data and pauses delivery for review.
 - 🚦 Health badge, row-count diagnostics, and optional desktop alerts for stale heartbeat, inaccessible tabs, and blocked delivery.
 - 🔍 Optional author and keyword filters flag non-matching captures in the queue for review. They never discard a message, because an author name can be misread or change.
 - 🛡️ Durable delivery journal and fresh Send verification. Uncertain clicks still require manual review.
 - ✍️ Editor insertion keeps the proven native path first; modern event and Range insertion are fallbacks only when it does nothing, and a partial insertion is never stacked over.
 
-**No OCR, no direct trading path.** Muse remains the destination. The 0.2.4 changes passed automated regression tests, but live signed-in Muse validation is pending. The prior live-tested version remains available at [0.2.2](https://github.com/bivasb/discord-to-ai-agent/tree/15fbadcbd1dc31fe409ac3c00d9e98640c56691c). **Export the queue before upgrading:** on rollback, v0.2.2 reads only the legacy snapshot kept from migration time, not changes made afterwards in the split storage.
+**No OCR, no direct trading path.** Muse remains the destination. The 0.2.5 changes passed automated regression tests, but live signed-in Muse validation is pending. The prior live-tested version remains available at [0.2.2](https://github.com/bivasb/discord-to-ai-agent/tree/15fbadcbd1dc31fe409ac3c00d9e98640c56691c). **Export the queue before upgrading:** on rollback, v0.2.2 reads only the legacy snapshot kept from migration time, not changes made afterwards in the split storage.
 
 ## How it works
 

@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.4') return;
+  if (globalThis.__mdcDom?.version === '0.2.5') return;
   const CONTENT = '[id^="message-content-"]';
   const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
   const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
@@ -461,5 +461,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.4', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.5', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();
