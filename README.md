@@ -8,10 +8,16 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to one selected Muse, ChatGPT, Claude or Grok chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.3.2 release candidate · Four provider adapters · Chrome 120+ · MIT license**
+**0.3.3 release candidate · Four provider adapters · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
+
+## Upgrade from 0.3.1 / 0.3.2
+
+This is the multi-provider release line for existing 0.3.x installations. Version 0.3.3 adds race-safe pending-text updates, incremental message-list capture, provisional-ID handling, structured diagnostic export, a visible health badge, and the picker expiry fix from 0.3.2. It retains the existing local storage format and the provider adapters. ChatGPT remains experimental and unreliable as described above.
+
+**166 automated tests pass.** Reload the existing unpacked extension, refresh Discord and the destination tab, reconnect, and start capture. Export your queue before any update.
 
 ## How it works
 
@@ -81,7 +87,7 @@ If the queue reports that a delivery or control selection is running, press **Es
 
 ## Compatibility and limitations
 
-Muse's existing capture and send path is retained and confirmed working in live use. ChatGPT attempts to resolve its live Send control rather than relying on a saved icon fingerprint, but live testing has shown unreliable submission. Claude and Grok remain experimental. **139 automated tests passed during development; these do not establish live provider reliability.** Sites may change their UI. Start with a harmless test channel and verify each provider before unattended use.
+Muse's existing capture and send path is retained and confirmed working in live use. ChatGPT attempts to resolve its live Send control rather than relying on a saved icon fingerprint, but live testing has shown unreliable submission. Claude and Grok remain experimental. **166 automated tests pass; these do not establish live provider reliability.** Sites may change their UI. Start with a harmless test channel and verify each provider before unattended use.
 
 On the ChatGPT homepage, open an existing conversation from the sidebar so the URL contains `/c/…`, then reopen the extension and click **Connect this AI chat tab**. The popup displays this instruction automatically on unsupported chat landing pages. Only existing, exact conversation URLs are supported; new-chat landing pages and Grok inside X are excluded. Keep Chrome and both connected tabs open, with Discord at its newest messages. Sleeping devices, discarded tabs and network interruptions can interrupt capture. Text inside images is not extracted. Use content you have permission to forward and check applicable platform terms. Delivery is not guaranteed exactly once.
 
@@ -99,3 +105,21 @@ Captured messages and queue data are stored locally in Chrome. Forwarding shares
 
 Try the extension with a test channel. Open an issue with feedback, compatibility requests or ideas for new workflows. If you find it useful, star the repository.
 
+
+## Capture identity and diagnostics
+
+The source waits while a row carries a sending/pending marker, ignores failed outgoing rows, and cancels a queued identity when that same DOM row changes ID before capture. Same-ID re-renders are ignored. Independent confirmed message rows retain their own identity even if their text is identical.
+
+A text match under different IDs is not sufficient proof of duplication. Explicit same-row sending-to-confirmed transitions can be coalesced. If the remaining evidence is ambiguous, the candidate is kept in review rather than silently discarded or automatically sent again. Review can hold subsequent delivery; check the source and destination before retrying or completing such an item. Existing skipped records are not resurrected.
+
+Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events and health counts. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
+
+New events distinguish:
+- **row_id_changed**: one observed DOM row changed identity.
+- **transient_candidate_waiting/dropped**: sending or failed outgoing state.
+- **same_id_ignored**: an already known message ID.
+- **identity_alias_coalesced**: explicit identity relation, not text alone.
+- **ambiguous_repeat_held**: insufficient evidence; candidate retained for review.
+- **capture_saved/updated** and **delivery_started/result**: persistence and delivery decisions.
+
+The lifecycle behavior is verified with local fixtures. The original screenshot does not contain the DOM evidence needed to establish which transition occurred in that live session. The new diagnostics are designed to make a recurrence identifiable. Live signed-in Muse/Discord validation remains pending.

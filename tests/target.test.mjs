@@ -1,3 +1,4 @@
+import {VERSION} from '../extension/core.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -49,7 +50,7 @@ async function harness(options={}) {
     setTimeout:(fn,ms)=>{if(ms===60000){const id=++sequence;timers.set(id,fn);return id;}now+=ms;return setImmediate(fn);}});
   vm.runInContext(code,context);
   const request=message=>new Promise(resolve=>listener(message,{},resolve));
-  const deliver=(id='one',mode='send',resumeStaged=false,manual=false)=>request({type:'DELIVER',version:'0.3.2',id,mode,resumeStaged,manual,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
+  const deliver=(id='one',mode='send',resumeStaged=false,manual=false)=>request({type:'DELIVER',version:VERSION,id,mode,resumeStaged,manual,text:'Text from Discord',target:{url,inputSelector:'',sendSelector:''}});
   return {input,location,request,deliver,handlers,expire(){for(const fn of [...timers.values()])fn();},get fills(){return fills;},get clicks(){return clicks;}};
 }
 test('Send can appear only after composer text is inserted',async()=>{

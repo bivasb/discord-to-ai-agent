@@ -1,6 +1,6 @@
 # Discord to AI Agent — Technical guide
 
-Version 0.3.2 release candidate. One local Chrome extension forwards new Discord text to a selected existing Muse, ChatGPT, Claude or Grok conversation. No separate extension, API key, OCR or relay server is required. See the [installation and provider URL guide](../README.md).
+Version 0.3.3 release candidate. One local Chrome extension forwards new Discord text to a selected existing Muse, ChatGPT, Claude or Grok conversation. No separate extension, API key, OCR or relay server is required. See the [installation and provider URL guide](../README.md).
 
 ## Upgrade in place
 
@@ -81,3 +81,21 @@ Messages and queue status are stored locally in the extension's Chrome storage. 
 | `extension/ui/` | Popup and resizable dashboard |
 | `fixtures/` | Local mock chat pages |
 | `tests/` | Automated unit, integration and browser smoke tests |
+
+## Capture identity and diagnostics
+
+The source waits while a row carries a sending/pending marker, ignores failed outgoing rows, and cancels a queued identity when that same DOM row changes ID before capture. Same-ID re-renders are ignored. Independent confirmed message rows retain their own identity even if their text is identical.
+
+A text match under different IDs is not sufficient proof of duplication. Explicit same-row sending-to-confirmed transitions can be coalesced. If the remaining evidence is ambiguous, the candidate is kept in review rather than silently discarded or automatically sent again. Review can hold subsequent delivery; check the source and destination before retrying or completing such an item. Existing skipped records are not resurrected.
+
+Expand **Recent activity and diagnostics** for event codes, sequence numbers, source tab, row/list/body IDs, row state, node identity, comparison timing and delivery result. **Export diagnostics** creates a separate JSON file containing the last 200 local events and health counts. It excludes message text and author names; it contains message/channel IDs and timestamps, so inspect it before sharing publicly. **Export queue** remains a separate export that does contain message text.
+
+New events distinguish:
+- **row_id_changed**: one observed DOM row changed identity.
+- **transient_candidate_waiting/dropped**: sending or failed outgoing state.
+- **same_id_ignored**: an already known message ID.
+- **identity_alias_coalesced**: explicit identity relation, not text alone.
+- **ambiguous_repeat_held**: insufficient evidence; candidate retained for review.
+- **capture_saved/updated** and **delivery_started/result**: persistence and delivery decisions.
+
+The lifecycle behavior is verified with local fixtures. The original screenshot does not contain the DOM evidence needed to establish which transition occurred in that live session. The new diagnostics are designed to make a recurrence identifiable. Live signed-in Muse/Discord validation remains pending.

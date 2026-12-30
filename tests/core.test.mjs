@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialState, canonicalUrl, samePage, isDiscordSource, snowflakeTime, cleanText,
-  acceptMessage, formatMessage, recoverInterrupted, repairQueue, MAX_SEEN, MAX_TEXT, MAX_QUEUE} from '../extension/core.mjs';
+  healthStatus, addActivity, acceptMessage, formatMessage, recoverInterrupted, repairQueue, MAX_SEEN, MAX_TEXT, MAX_QUEUE} from '../extension/core.mjs';
 const NOW = 1800000000000;
 const idAt = (at, seq = 0) => (((BigInt(at) - 1420070400000n) << 22n) + BigInt(seq)).toString();
 function running() {
@@ -30,12 +30,12 @@ test('deduplication persists across a serialized state reload', () => {
   const reloaded = JSON.parse(JSON.stringify(s)); assert.equal(acceptMessage(reloaded,message(),NOW+200).reason,'duplicate');
 });
 test('an edited post does not forward twice', () => {
-  const s = running(); acceptMessage(s,message(),NOW+100); assert.equal(acceptMessage(s,message({text:'Edited'}),NOW+200).reason,'duplicate');
+  const s = running(); acceptMessage(s,message(),NOW+100); assert.equal(acceptMessage(s,message({text:'Edited'}),NOW+200).updated,true);assert.equal(s.queue.length,1);
 });
-test('separate posts with identical text within two seconds are suppressed', () => {
+test('unverified same-text posts are retained for review instead of silently suppressed', () => {
   const s = running(); acceptMessage(s,message(),NOW+100);
-  assert.equal(acceptMessage(s,message({id:idAt(NOW+20,1)}),NOW+200).reason,'duplicate-content');
-  assert.equal(s.queue.length,1);
+  assert.equal(acceptMessage(s,message({id:idAt(NOW+20,1)}),NOW+200).accepted,true);
+  assert.equal(s.queue.length,2);assert.equal(s.queue[1].status,'review');
 });
 test('a later repeat or a distinct known author remains a separate message', () => {
   const s=running(); acceptMessage(s,message(),NOW+100);
@@ -82,9 +82,9 @@ test('credentials, remote HTTP, and extension URLs are rejected', () => {
 });
 
 test('aliases of already submitted posts never enter the pending queue',()=>{
-  const s=running();const original=message();acceptMessage(s,original,NOW+100);
+  const s=running();const original=message({capture:{nodeKey:'same-row'}});acceptMessage(s,original,NOW+100);
   s.queue[0].status='submitted';
-  const duplicate=message({id:idAt(NOW+500),author:''});
+  const duplicate=message({id:idAt(NOW+500),author:'',aliasOf:original.id,capture:{nodeKey:'same-row'}});
   assert.equal(acceptMessage(s,duplicate,NOW+600).reason,'duplicate-content');
   assert.equal(s.queue.length,1);
   assert.equal(acceptMessage(JSON.parse(JSON.stringify(s)),duplicate,NOW+700).reason,'duplicate');
@@ -95,7 +95,7 @@ test('repeat text from a different source channel is not conflated',()=>{
   assert.equal(acceptMessage(s,message({id:idAt(NOW+21)}),NOW+100).accepted,true);
 });
 test('repair preserves submitted and ambiguous records while retiring matching pending aliases',()=>{
-  const s=running();const row=(i,status,author='Alice')=>({id:idAt(NOW+20,i),createdAt:NOW+20,sourceUrl:s.config.source.url,text:'Exact',author,status});
+  const s=running();const row=(i,status,author='Alice')=>({id:idAt(NOW+20,i),createdAt:NOW+20,sourceUrl:s.config.source.url,text:'Exact',author,status,capture:{nodeKey:'shared'},...(i<3?{aliasOf:idAt(NOW+20,4)}:{})});
   s.queue=[row(1,'pending'),row(2,'pending'),row(3,'review'),row(4,'submitted'),row(5,'pending','Bob')];
   assert.equal(repairQueue(s),2);assert.equal(repairQueue(s),0);
   assert.deepEqual(s.queue.map(x=>x.status),['skipped','skipped','review','submitted','pending']);
@@ -119,16 +119,50 @@ test('stress audit: 1000 unique messages, 3000 replay and alias events, regular 
   let s=running();const count=1000;
   for(let i=0;i<count;i++){
     const at=NOW+i*10;
-    const original=message({id:idAt(at),text:'Distinct alert '+i});
+    const original=message({id:idAt(at),text:'Distinct alert '+i,capture:{nodeKey:'row-'+i}});
     assert.equal(acceptMessage(s,original,at+100).accepted,true);
     s.queue.at(-1).status='submitted';
     assert.equal(acceptMessage(s,original,at+101).reason,'duplicate');
-    assert.equal(acceptMessage(s,{...original,id:idAt(at,1),author:''},at+102).reason,'duplicate-content');
-    assert.equal(acceptMessage(s,{...original,id:idAt(at,2)},at+103).reason,'duplicate-content');
+    assert.equal(acceptMessage(s,{...original,id:idAt(at,1),author:'',aliasOf:original.id},at+102).reason,'duplicate-content');
+    assert.equal(acceptMessage(s,{...original,id:idAt(at,2),aliasOf:original.id},at+103).reason,'duplicate-content');
     if(i%20===0)s=JSON.parse(JSON.stringify(s));
   }
   assert.equal(s.duplicatesSuppressed,2000);
   assert.equal(s.seen.length,3000);
   assert.ok(s.queue.length<=101);
   assert.ok(s.queue.every(x=>x.status==='submitted'));
+});
+
+const evidence=(id,nodeKey)=>({rowId:'chat-messages-'+id,bodyIds:['message-content-'+id],nodeKey,state:'settled',detached:false});
+test('distinct canonical rows with the same author and text remain independent even within two seconds',()=>{
+  const s=running(),a=message({capture:evidence(idAt(NOW+20),'a')});
+  acceptMessage(s,a,NOW+100);s.queue[0].status='submitted';
+  const b=message({id:idAt(NOW+40),capture:evidence(idAt(NOW+40),'b')});
+  const r=acceptMessage(s,b,NOW+200);assert.equal(r.accepted,true);
+  assert.equal(r.message.status,'pending');assert.equal(r.decision,'distinct-rows-preserved');
+  assert.equal(s.duplicatesSuppressed,0);
+});
+test('text match without identity proof is kept for review, including when the first was submitted',()=>{
+  const s=running();acceptMessage(s,message(),NOW+100);s.queue[0].status='submitted';
+  const r=acceptMessage(s,message({id:idAt(NOW+40)}),NOW+200);
+  assert.equal(r.accepted,true);assert.equal(r.message.status,'review');assert.equal(s.queue.length,2);
+});
+test('structured diagnostics are bounded and omit message contents from capture evidence',()=>{
+  const s=running();const secret='DO NOT LOG THE CHAT BODY';
+  for(let i=0;i<250;i++)addActivity(s,'Capture candidate','info',{code:'capture_saved',id:String(i),
+    text:secret,capture:{rowId:'row',text:secret,bodyIds:['message-content-123'],nodeKey:'node'}});
+  assert.equal(s.activity.length,200);assert.equal(s.activity[0].seq,250);
+  assert.equal(s.activity[0].code,'capture_saved');
+  assert.ok(!JSON.stringify(s.activity).includes(secret));
+});
+test('repair never silently retires independent messages just because their text matches',()=>{
+  const s=running();const a=message({id:idAt(NOW+20)}),b=message({id:idAt(NOW+40)});
+  s.queue=[{...a,status:'submitted',createdAt:NOW+20,sourceUrl:s.config.source.url},
+    {...b,status:'pending',createdAt:NOW+40,sourceUrl:s.config.source.url}];
+  assert.equal(repairQueue(s),0);assert.equal(s.queue[1].status,'pending');
+});
+
+test('unconfirmed capture candidates cannot remain invisible behind a healthy heartbeat',()=>{
+  const s=running();s.sourceHeartbeatAt=NOW;s.sourceMetrics={listFound:true,visibleRows:1,identifiedRows:1,oldestPendingMs:11000};
+  const health=healthStatus(s,NOW+100);assert.equal(health.level,'warning');assert.match(health.note,/capture candidate/);
 });

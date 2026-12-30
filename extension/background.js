@@ -1,5 +1,5 @@
 import {STORAGE_KEY, initialState, canonicalUrl, samePage, isDiscordSource, acceptMessage,
-  formatMessage, addActivity, migrateState, repairQueue, VERSION, pruneQueue, targetProvider, providerName} from './core.mjs';
+  formatMessage, addActivity, migrateState, repairQueue, VERSION, pruneQueue, healthStatus, targetProvider, providerName} from './core.mjs';
 
 let chain = Promise.resolve();
 let loaded;
@@ -121,6 +121,7 @@ async function reserve(manualMode, expectedId) {
   const candidate = structuredClone(value);
   const reserved = candidate.queue.find(x => x.id === item.id);
   reserved.status = 'dispatching';
+  addActivity(candidate,'Dispatching '+item.id,'info',{code:'delivery_started',id:item.id,mode});
   reserved.note = 'Delivering to the selected AI chat.';
   reserved.deliveryProvider = targetProvider(value.config.target.url);
   await commit(value,candidate);
@@ -168,7 +169,12 @@ async function finish(job, result) {
     delete item.stagedTarget;
     delete item.emptySignatures;
   }
-  if (result.status !== 'blocked') addActivity(candidate,`${item.id}: ${item.status}`);
+  const diagnosticKey=job.id+':'+item.status+':'+item.note;
+  if(candidate.lastDeliveryDiagnostic!==diagnosticKey){
+    addActivity(candidate,'Delivery '+item.status+': '+job.id,item.status==='review'?'warning':'info',
+      {code:'delivery_result',id:job.id,status:item.status,attemptId:job.attemptId,reason:item.note,mode:job.mode,latencyMs:Date.now()-item.capturedAt});
+    candidate.lastDeliveryDiagnostic=diagnosticKey;
+  }
   pruneQueue(candidate);
   try { await commit(value,candidate); }
   catch (error) {
@@ -203,7 +209,7 @@ async function handle(message, sender) {
   switch (message.type) {
     case 'GET_STATE':
       requireUi(sender);
-      return {state:structuredClone(value)};
+      return {state:{...structuredClone(value),health:healthStatus(value,Date.now(),healthTabs)}};
     case 'CONNECT': {
       requireUi(sender);
       const role = message.role;
@@ -296,12 +302,25 @@ async function handle(message, sender) {
       if (!sourceSender(sender, value)) throw new Error('Unconnected source tab.');
       if (message.version !== VERSION) throw new Error('Refresh Discord to update the capture script.');
       value.sourceHeartbeatAt = Date.now();
+      value.sourceMetrics=message.metrics||null;
       value.sourceStatus = !samePage(message.url, value.config.source.url) ? 'Wrong channel: capture suspended'
         : !value.config.enabled ? 'Paused'
         : !message.hasMessageList ? 'Waiting for Discord message elements'
         : 'Watching new message text';
       await save(value);
       return {state:snapshot(value)};
+    }
+    case 'SOURCE_DIAGNOSTIC': {
+      if(!sourceSender(sender,value)||!samePage(sender.url,value.config.source.url)||message.version!==VERSION)
+        throw new Error('Unconnected diagnostic source.');
+      if(!['row_id_changed','transient_candidate_waiting','transient_candidate_dropped'].includes(message.code))
+        throw new Error('Unknown diagnostic event.');
+      const candidate={...value,activity:[...value.activity]};
+      addActivity(candidate,'Capture lifecycle: '+message.code,'info',{
+        ...message,tabId:sender.tab.id});
+      await save(candidate);
+      Object.assign(value,candidate);
+      return {};
     }
     case 'CAPTURE': {
       if (!sourceSender(sender, value) || !samePage(sender.url, value.config.source.url)) throw new Error('Message came from an unconnected channel.');
@@ -310,12 +329,21 @@ async function handle(message, sender) {
       // Otherwise a quota error could turn a retry into a false duplicate.
       const candidate = structuredClone(value);
       const result = acceptMessage(candidate, message);
-      if (result.accepted) addActivity(candidate, `Captured ${result.message.id}.`);
-      if (result.reason === 'duplicate-content') addActivity(candidate,`Duplicate ${message.id} suppressed (matches ${result.duplicateOf}).`);
+      const context={id:message.id,otherId:result.duplicateOf||result.similarTo,capture:message.capture,
+        otherCapture:result.otherCapture,tabId:sender.tab.id,textLength:String(message.text||'').length,
+        reason:result.reason,decision:result.decision,deltaMs:result.deltaMs};
+      if(result.accepted)addActivity(candidate,result.updated?'Updated pending message '+message.id
+        : result.message.status==='review'?'Possible repeated text held for review: '+message.id:'Captured '+message.id,
+        result.message.status==='review'?'warning':'info',
+        {...context,code:result.updated?'capture_updated':result.message.status==='review'?'ambiguous_repeat_held':'capture_saved',status:result.message.status});
+      if(result.reason==='duplicate-content')addActivity(candidate,'Same-row ID transition coalesced: '+message.id,
+        'info',{...context,code:'identity_alias_coalesced'});
+      if(result.reason==='duplicate')addActivity(candidate,'Known message ID ignored: '+message.id,
+        'info',{...context,code:'same_id_ignored'});
       if (['text-too-long', 'queue-full', 'invalid-id'].includes(result.reason)) {
         addActivity(candidate, `Message rejected: ${result.reason}.`, 'warning');
       }
-      if (!result.accepted && !['duplicate-content','text-too-long','queue-full','invalid-id'].includes(result.reason)) return {result};
+      if (!result.accepted && !['duplicate','duplicate-content','text-too-long','queue-full','invalid-id'].includes(result.reason)) return {result};
       try { await save(candidate); }
       catch (error) {
         value.sourceStatus = 'Cannot save new messages: local storage is full or unavailable.';
@@ -409,6 +437,38 @@ async function handle(message, sender) {
   }
 }
 
+let healthTimer=null, healthRunning=false, healthTabs={}, lastHealth='';
+const healthIcon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAPklEQVR4nO3SMQoAIAwEwfzFxv/j/7S3DgmBOdh+iouz9u0sAADGAv4BAAAAAAAAlAOyApj7AYB2QFYA7YAHnZyP4QQ8UjAAAAAASUVORK5CYII=';
+async function watchdog() {
+  if(healthRunning)return;
+  healthRunning=true;
+  try {
+    const value=await state(), conf=value.config;
+    async function available(endpoint){
+      if(!endpoint?.tabId)return false;
+      try{const tab=await chrome.tabs.get(endpoint.tabId);return samePage(tab.url,endpoint.url)&&!tab.discarded&&!tab.frozen;}catch{return false;}
+    }
+    healthTabs=conf.enabled ? {source:await available(conf.source),target:conf.mode==='send'?await available(conf.target):true}: {};
+    const health=healthStatus(value,Date.now(),healthTabs);
+    const key=health.level+':'+health.label+':'+health.note;
+    if(key!==lastHealth){
+      await chrome.action?.setBadgeText({text:health.label});
+      await chrome.action?.setBadgeBackgroundColor({color:{paused:'#64748b',ok:'#146f68',warning:'#d97706',error:'#b91c1c'}[health.level]});
+      await chrome.action?.setTitle({title:'Discord to AI Agent · '+health.note});
+      const was=lastHealth;
+      lastHealth=key;
+      if(conf.notifyHealth&&['error','warning'].includes(health.level)&&!was.startsWith(health.level+':'+health.label+':'+health.note)
+        && chrome.notifications && await chrome.permissions.contains({permissions:['notifications']})){
+        await chrome.notifications.create('mdc-health',{type:'basic',iconUrl:healthIcon,title:'Discord relay needs attention',message:health.note});
+      }
+    }
+  } catch(error){console.warn('Relay watchdog:',error.message);}
+  finally{
+    healthRunning=false;
+    clearTimeout(healthTimer);
+    healthTimer=setTimeout(watchdog,5000);
+  }
+}
 chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
   const operation = message.type === 'DELIVER_NEXT'
     ? Promise.resolve().then(async () => {
@@ -421,6 +481,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
     if (['CAPTURE','SET_CONFIG','START','ITEM_ACTION','SOURCE_HEARTBEAT','REPAIR_QUEUE','SKIP_PENDING'].includes(message.type)) {
       kick();
     }
+    if(['CAPTURE','START','PAUSE','CONNECT','DELIVER_NEXT','SOURCE_HEARTBEAT'].includes(message.type))void watchdog();
     try { sendResponse({ok:true,...result}); } catch { /* The popup can close while saving. */ }
   }).catch(error => {
     try { sendResponse({ok:false,error:error.message}); } catch { /* Requesting page closed. */ }
@@ -428,11 +489,12 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
   return true;
 });
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === 'mdc-delivery') kick();
+  if (alarm.name === 'mdc-delivery') {kick();void watchdog();}
 });
 async function setup() {
   await state();
   await chrome.alarms.create('mdc-delivery', {periodInMinutes:0.5});
+  void watchdog();
 }
 chrome.runtime.onInstalled.addListener(() => serialize(setup).catch(() => {}));
 chrome.runtime.onStartup.addListener(() => serialize(async () => {

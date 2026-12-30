@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {environment,Element,Textarea,discordRow} from './dom-harness.mjs';
-import {initialState} from '../extension/core.mjs';
+import {initialState,VERSION} from '../extension/core.mjs';
 
 const sourceUrl = 'https://discord.com/channels/123/456';
 const targetUrl = 'https://muse.ai/thread/example';
@@ -51,8 +51,8 @@ async function harness(seed = null) {
         messages.push({tabId,...structuredClone(message)});
         if (!tabs.has(tabId)) throw new Error('Tab closed');
         if (receivers.has(tabId)) return new Promise(resolve=>receivers.get(tabId)(message,{},resolve));
-        if (message.type === 'SOURCE_BASELINE') return {ids:baseline,version:'0.3.2'};
-        if (['SOURCE_PING','TARGET_PING','SOURCE_APPLY'].includes(message.type)) return {version:'0.3.2'};
+        if (message.type === 'SOURCE_BASELINE') return {ids:baseline,version:VERSION};
+        if (['SOURCE_PING','TARGET_PING','SOURCE_APPLY'].includes(message.type)) return {version:VERSION};
         if (message.type === 'TARGET_INSPECT') return {ok:true, diagnostic:{composerFound:true, composerEmpty:true, sendFound:true, sendEnabled:true, busy:false, url:targetUrl, note:'Muse message box and Send button are ready.'}};
         if (message.type === 'DELIVER') return delivery(message);
         return {ok:true};
@@ -67,7 +67,7 @@ async function harness(seed = null) {
   const ui = {id:chrome.runtime.id,url:chrome.runtime.getURL('ui/popup.html')};
   const source = {id:chrome.runtime.id,url:sourceUrl,frameId:0,tab:{id:1}};
   async function request(message,sender=ui) {
-    return new Promise(resolve => listeners.message(sender===source?{version:'0.3.2',...message}:message,sender,resolve));
+    return new Promise(resolve => listeners.message(sender===source?{version:VERSION,...message}:message,sender,resolve));
   }
   async function command(message,sender=ui) {
     const result = await request(message,sender); assert.equal(result.ok,true,result.error); return result;
@@ -230,7 +230,7 @@ test('simultaneous requests for one Discord ID produce exactly one durable item'
 });
 test('upgrade repairs old pending aliases of submitted messages, preserving mode and distinct backlog',async()=>{
   const state=initialState();state.version=1;state.config.mode='send';state.config.enabled=true;
-  const now=Date.now();const row=(seq,text,status,author='Unknown author')=>({id:idAt(now,seq),sourceUrl,createdAt:now,capturedAt:now,text,status,author,note:''});
+  const now=Date.now();const row=(seq,text,status,author='Unknown author')=>({id:idAt(now,seq),sourceUrl,createdAt:now,capturedAt:now,text,status,author,note:'',capture:{nodeKey:'legacy-node'},...(text==='Same text'&&status==='pending'?{aliasOf:idAt(now,2)}:{})});
   state.queue=[row(1,'Same text','pending'),row(2,'Same text','submitted','Alice'),row(3,'Same text','pending'),row(4,'New text','pending'),row(5,'Uncertain','dispatching')];
   const h=await harness({museDiscordComms:state});const upgraded=await h.state();
   assert.equal(upgraded.version,2);assert.equal(upgraded.config.mode,'send');assert.equal(upgraded.config.enabled,false);
@@ -285,7 +285,7 @@ test('repeated start does not reset the active capture baseline',async()=>{
 test('full relay: actual extractor, observer, worker, textarea adapter and target controller suppress nested and alternate IDs',async()=>{
   const h=await harness();await h.connect();await h.mode('send');
   const [domCode,sourceCode,targetCode]=await Promise.all(['dom.js','source.js','target.js'].map(name=>readFile(new URL('../extension/'+name,import.meta.url),'utf8')));
-  const list=new Element('ol');let notifyMutation;
+  const list=new Element('ol',{'aria-label':'Channel messages'});let notifyMutation;
   class Observer{constructor(callback){this.callback=callback;}observe(){notifyMutation=this.callback;}disconnect(){if(notifyMutation===this.callback)notifyMutation=null;}}
   const sourceContext=vm.createContext({...environment(list),location:{href:sourceUrl},MutationObserver:Observer,
     setTimeout,clearTimeout,setInterval:(fn,ms)=>{const handle=setInterval(fn,ms);handle.unref();return handle;},clearInterval,
@@ -316,7 +316,7 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
     const real=discordRow(idAt(now,1),'Alert one','Alice');
     const wrapper=discordRow(idAt(now,2),null,'');wrapper.append(real);
     const clone=discordRow(idAt(now,1),'Alert one','Alice');
-    const alias=discordRow(idAt(now,3),'Alert one','');
+    const alias=discordRow(idAt(now,3),'Alert one','');alias.attributes.class='message isSending_test';
     const fresh=discordRow(idAt(now,4),'Alert two','Alice');
     mutate(wrapper,clone,alias,fresh);
     const deadline=Date.now()+3000;
@@ -327,7 +327,7 @@ test('full relay: actual extractor, observer, worker, textarea adapter and targe
     const state=await h.state();
     assert.equal(state.queue.length,2);
     assert.equal(state.queue.every(x=>x.status==='submitted'),true);
-    assert.equal(state.duplicatesSuppressed,1);
+    assert.equal(state.duplicatesSuppressed,0);
     // Re-render existing rows and mutate an already captured message.
     mutate(discordRow(idAt(now,1),'Edited alert','Alice'),discordRow(idAt(now,4),'Alert two','Alice'));
     await new Promise(resolve=>setTimeout(resolve,450));
@@ -368,4 +368,34 @@ test('unsaved selector edits from an old destination cannot affect another provi
   await h.command({type:'CONNECT',role:'target',tabId:3,url});
   const reply=await h.request({type:'SET_CONFIG',inputSelector:'#old',expectedTargetUrl:targetUrl});
   assert.equal(reply.ok,false);assert.equal((await h.state()).config.target.inputSelector,'');
+});
+
+test('capture diagnostics identify the tab, row, body, decision and exact message ID without chat text',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const epoch=(await h.state()).session.epoch,id=idAt(Date.now(),11);
+  await h.command({type:'CAPTURE',id,text:'Private message text',author:'Test',epoch,
+    capture:{rowId:'chat-messages-'+id,bodyIds:['message-content-'+id],nodeKey:'node',state:'settled'}},h.source);
+  const entry=(await h.state()).activity.find(x=>x.code==='capture_saved');
+  assert.equal(entry.details.id,id);assert.equal(entry.details.tabId,1);
+  assert.equal(entry.details.capture.rowId,'chat-messages-'+id);
+  assert.equal(entry.details.decision,'new-id');assert.ok(!JSON.stringify(entry).includes('Private message text'));
+});
+test('diagnostic events are accepted only from the connected source and use the allowed event schema',async()=>{
+  const h=await harness();await h.connect();
+  const event={type:'SOURCE_DIAGNOSTIC',code:'row_id_changed',id:'123',otherId:'456',text:'Secret',
+    capture:{nodeKey:'n',text:'Secret',rowId:'row'}};
+  assert.equal((await h.request(event)).ok,false);
+  await h.command(event,h.source);
+  const entry=(await h.state()).activity.find(x=>x.code==='row_id_changed');
+  assert.ok(entry);assert.equal(entry.details.otherId,'456');assert.ok(!JSON.stringify(entry).includes('Secret'));
+});
+
+test('a failed pending text update remains durable-retryable after capture provenance is added',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const first=await h.capture('Fragment');const epoch=(await h.state()).session.epoch;
+  const payload={type:'CAPTURE',id:first.id,text:'Complete text',author:'Test',epoch,capture:{nodeKey:'same'}};
+  h.failNextSave();assert.equal((await h.request(payload,h.source)).ok,false);
+  assert.equal((await h.state()).queue[0].text,'Fragment');
+  assert.equal((await h.command(payload,h.source)).result.updated,true);
+  assert.equal((await h.state()).queue[0].text,'Complete text');
 });
