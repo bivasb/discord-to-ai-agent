@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.7') return;
+  if (globalThis.__mdcDom?.version === '0.2.8') return;
   const CONTENT = '[id^="message-content-"]';
   const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
   const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
@@ -115,6 +115,10 @@
       detached:!row.isConnected
     };
   }
+  function layoutRow(row) {
+    return row.getAttribute('role')==='separator'
+      || /^chat-messages___(?:divider|separator)(?:-|$)/.test(row.getAttribute('data-list-item-id')||'');
+  }
   function candidates(root=document) {
     const found=new Set(root.querySelectorAll(ROWS+', [data-message-id]'));
     if(root instanceof Element && root.matches(ROWS+', [data-message-id]')) found.add(root);
@@ -124,7 +128,7 @@
       const row=rowFor(body);
       if(row) found.add(row);
     }
-    return [...found];
+    return [...found].filter(row=>!layoutRow(row));
   }
   function rows(root=document) {
     const map=new Map(),cache=new WeakMap(),canonical=new Map();
@@ -176,7 +180,9 @@
       if(row.getAttribute('role')==='separator'||row.getAttribute('aria-hidden')==='true'||row.hasAttribute('hidden'))continue;
       if(row.textContent?.trim()||row.querySelector('img, video, audio'))mounted.add(row);
     }
+    const excludedLayoutRows=[...mounted].filter(layoutRow).length;
     for(const [index,row] of [...mounted].entries()) {
+      if(layoutRow(row))continue;
       const id=rowIdentity(row);
       if(id) { ids.add(id); identified.add(id); }
       else {
@@ -191,7 +197,7 @@
         });
       }
     }
-    return {listFound:true,unidentifiedMessageRows:unreadable.size,unclassifiedLayoutRows:layoutRows,unidentifiedSamples:samples,visibleRows:ids.size,identifiedRows:identified.size,textRows:anchors.length,extractedTextRows:[...identified].filter(id=>extracted.has(id)).length};
+    return {listFound:true,excludedLayoutRows,unidentifiedMessageRows:unreadable.size,unclassifiedLayoutRows:layoutRows,unidentifiedSamples:samples,visibleRows:ids.size,identifiedRows:identified.size,textRows:anchors.length,extractedTextRows:[...identified].filter(id=>extracted.has(id)).length};
   }
   function visible(el) {
     return el instanceof HTMLElement && el.getClientRects().length > 0
@@ -485,5 +491,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.7', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, captureInfo, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.8', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, captureInfo, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();

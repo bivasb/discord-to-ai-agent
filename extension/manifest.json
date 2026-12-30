@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Discord to AI Agent",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Forward new Discord message text into one selected Muse chat using your browser tabs.",
   "minimum_chrome_version": "120",
   "permissions": [

@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.2.7 release candidate · Muse integration · Chrome 120+ · MIT license**
+**0.2.8 release candidate · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -60,6 +60,12 @@ Watch it work end to end. A message posts in Discord on the left, and the extens
 - Expanded source metrics include bounded structural samples without row text, making future warning reports actionable.
 
 **188 automated tests pass.** A local source-to-worker regression verifies one delivery for the two-ID, unmarked-row sequence while delivering the first copy before confirmation arrives. This does not constitute live signed-in browser validation.
+
+## 0.2.8 separator warning fix
+
+Discord date dividers can be DIV elements with role=separator and a chat-messages list-item prefix. Those explicit layout elements are now excluded from capture candidates and message-health counts. Malformed real message identities still trigger a warning. The exported metric excludedLayoutRows records how many dividers were ignored.
+
+**190 automated tests pass.** This fix changes only layout classification and adds no delivery wait. Live browser validation remains pending.
 
 ## How it works
 

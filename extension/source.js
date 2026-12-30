@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.2.7';
+  const VERSION = '0.2.8';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
