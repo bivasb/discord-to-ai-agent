@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.2.8';
+  const VERSION = '0.2.9';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
@@ -240,6 +240,9 @@
   }
   function listener(message,_sender,sendResponse){
     if(message.type==='SOURCE_PING')sendResponse({version:VERSION});
+    else if(message.type==='SOURCE_HEALTH')sendResponse({version:VERSION,url:location.href,epoch,
+      enabled:Boolean(config?.enabled),watching:Boolean(watching&&list?.isConnected&&dom.messageList()===list&&currentPage()),
+      visibility:document.visibilityState||'unknown'});
     else if(message.type==='SOURCE_BASELINE')sendResponse({ids:dom.rows(dom.messageList()||document).map(x=>x.item.id),version:VERSION});
     else if(message.type==='SOURCE_APPLY'){apply(message.state);sendResponse({ok:true,version:VERSION});}
   }
@@ -250,6 +253,7 @@
     try{
       const root=dom.messageList(),metrics=dom.messageMetrics(root,extracted);
       const waiting=[...pending.values(),...[...inFlight.values()].map(x=>x.entry)];
+      metrics.visibility=document.visibilityState||'unknown';
       metrics.pendingCandidates=waiting.length;
       metrics.oldestPendingMs=waiting.length?Date.now()-Math.min(...waiting.map(x=>x.firstAt)):0;
       const reply=await request({type:'SOURCE_HEARTBEAT',version:VERSION,url:location.href,hasMessageList:metrics.listFound,metrics,epoch,seenCursor});
@@ -265,7 +269,10 @@
   function dispose(){
     disposed=true;stopWatching();clearInterval(heartbeat);clearPending();inFlight.clear();
     chrome.runtime.onMessage.removeListener(listener);
+    document.removeEventListener?.('visibilitychange',visibleChanged);
   }
+  const visibleChanged=()=>{void tick();};
+  document.addEventListener?.('visibilitychange',visibleChanged);
   globalThis.__mdcSource={version:VERSION,dispose};
   tick();heartbeat=setInterval(tick,5000);
 })();

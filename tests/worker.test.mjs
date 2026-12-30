@@ -14,7 +14,7 @@ const [workerCode, coreCode] = await Promise.all([
   readFile(new URL('../extension/core.mjs', import.meta.url),'utf8')
 ]);
 
-async function harness(seed = null) {
+async function harness(seed = null, options = {}) {
   const storage = seed ? structuredClone(seed) : {};
   const messages = [], writes=[], badges=[], notifications=[];
   const scripts = new Map();
@@ -50,10 +50,12 @@ async function harness(seed = null) {
       executeScript:async () => []
     },
     tabs:{
+      onActivated:event('activated'),
       get:async id => { if (!tabs.has(id)) throw new Error('Tab closed'); return {...tabs.get(id)}; },
       sendMessage:async (tabId,message) => {
         messages.push({tabId,...structuredClone(message)});
         if (!tabs.has(tabId)) throw new Error('Tab closed');
+        if (message.type === 'SOURCE_HEALTH' && options.healthProbe) return options.healthProbe(message);
         if (receivers.has(tabId)) return new Promise(resolve=>receivers.get(tabId)(message,{},resolve));
         if (message.type === 'SOURCE_BASELINE') return {ids:baseline,version:VERSION};
         if (['SOURCE_PING','TARGET_PING','SOURCE_APPLY'].includes(message.type)) return {version:VERSION};
@@ -64,7 +66,8 @@ async function harness(seed = null) {
     },
     alarms:{onAlarm:event('alarm'), create:async () => {}}
   };
-  const context = vm.createContext({chrome, crypto:webcrypto, URL, setTimeout:(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms>=2000)timer.unref();return timer;}, clearTimeout, structuredClone, console});
+  class Clock extends Date{static now(){return options.now ? options.now() : Date.now();}}
+  const context = vm.createContext({chrome, crypto:webcrypto, URL, Date:Clock, setTimeout:(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms>=2000)timer.unref();return timer;}, clearTimeout, structuredClone, console});
   const core = new vm.SourceTextModule(coreCode,{context});
   const worker = new vm.SourceTextModule(workerCode,{context});
   await worker.link(() => core); await worker.evaluate();
@@ -628,4 +631,79 @@ test('one typed post with two settled DOM IDs yields exactly one delivery withou
     assert.ok(event);assert.equal(event.details.decision,'provisional-confirmation');
     assert.ok(state.activity.some(x=>x.code==='confirmation_correlated'));
   }finally{context.__mdcSource.dispose();}
+});
+
+
+function staleHealthState(){
+  const s=initialState();s.config.enabled=true;s.config.source={tabId:1,url:sourceUrl};
+  s.config.target={tabId:2,url:targetUrl};s.session.epoch='health-session';
+  s.session.startedAt=Date.now()-30000;s.sourceHeartbeatAt=Date.now()-20000;
+  s.sourceMetrics={listFound:true,visibleRows:1,identifiedRows:1,unidentifiedMessageRows:0,oldestPendingMs:0};
+  return s;
+}
+const liveHealthReply=()=>({version:VERSION,url:sourceUrl,epoch:'health-session',enabled:true,watching:true,visibility:'hidden'});
+
+test('stale background heartbeat verifies the active source watcher without altering heartbeat or storage',async()=>{
+  const seed=staleHealthState(),h=await harness({museDiscordComms:seed},{healthProbe:liveHealthReply});
+  await h.state();const before=JSON.stringify(h.storage);h.listeners.activated({tabId:2});
+  let s=await h.settle();assert.equal(s.health.level,'ok');assert.equal(h.badges.at(-1),'ON');
+  assert.equal(s.sourceHeartbeatAt,seed.sourceHeartbeatAt);assert.ok(s.health.sourceProbeAt>seed.sourceHeartbeatAt);
+  assert.equal(s.health.sourceVisibility,'hidden');assert.equal(s.health.sourceTabState,'available');
+  assert.equal(JSON.stringify(h.storage),before);assert.equal(s.healthHistory.length,1);
+  h.listeners.activated({tabId:1});s=await h.settle();
+  assert.equal(h.messages.filter(x=>x.type==='SOURCE_HEALTH').length,1);assert.equal(s.healthHistory.length,1);
+});
+test('stale-source probe rejects missing, mismatched or inactive watcher evidence',async()=>{
+  for(const patch of [{version:'outdated'},{url:sourceUrl+'/other'},{epoch:'old-session'},{enabled:false},{watching:false},null]){
+    const seed=staleHealthState();
+    const h=await harness({museDiscordComms:seed},{healthProbe:()=>patch===null?Promise.reject(new Error('No receiver')):{...liveHealthReply(),...patch}});
+    await h.state();h.listeners.activated({tabId:2});const s=await h.settle();
+    assert.equal(s.health.level,'error');assert.match(s.health.note,/heartbeat stale/);
+    assert.ok(s.health.sourceProbeError);assert.equal(s.health.sourceProbeAt,0);assert.equal(h.badges.at(-1),'!');
+  }
+});
+test('fresh heartbeats require no source probe when switching tabs',async()=>{
+  const seed=staleHealthState();seed.sourceHeartbeatAt=Date.now();
+  const h=await harness({museDiscordComms:seed},{healthProbe:()=>{throw new Error('Unexpected probe');}});
+  await h.state();h.listeners.activated({tabId:2});const s=await h.settle();
+  assert.equal(s.health.level,'ok');assert.equal(h.messages.filter(x=>x.type==='SOURCE_HEALTH').length,0);
+});
+test('cached source probes cannot conceal a frozen, discarded, closed or navigated source tab',async()=>{
+  for(const condition of ['frozen','discarded','closed','wrong-page']){
+    const h=await harness({museDiscordComms:staleHealthState()},{healthProbe:liveHealthReply});
+    await h.state();h.listeners.activated({tabId:2});await h.settle();
+    if(condition==='closed')h.tabs.delete(1);
+    else if(condition==='wrong-page')h.tabs.get(1).url=sourceUrl+'/other';
+    else h.tabs.get(1)[condition]=true;
+    h.listeners.activated({tabId:2});const s=await h.settle();
+    assert.equal(s.health.level,'error');assert.equal(s.health.sourceAvailable,false);
+    assert.equal(s.health.sourceTabState,condition);assert.equal(s.health.sourceProbeAt,0);
+    assert.equal(s.healthHistory[0].sourceTabState,condition);
+    assert.equal(s.healthHistory.length,2);assert.equal(s.healthHistory[1].level,'ok');
+  }
+});
+test('an outstanding health probe does not hold capture or delivery behind it',async()=>{
+  const seed=staleHealthState();seed.config.mode='send';let finish;
+  const h=await harness({museDiscordComms:seed},{healthProbe:()=>new Promise(resolve=>{finish=resolve;})});
+  await h.state();h.listeners.activated({tabId:2});await h.settle();assert.ok(finish);
+  await h.capture('Arrives while a health probe is pending',1);
+  assert.equal((await h.state()).queue[0].status,'submitted');assert.equal(h.messages.filter(x=>x.type==='DELIVER').length,1);
+  finish(liveHealthReply());await h.settle();
+});
+test('a responding watcher does not suppress real extraction warnings',async()=>{
+  const seed=staleHealthState();seed.sourceMetrics.unidentifiedMessageRows=1;
+  const h=await harness({museDiscordComms:seed},{healthProbe:liveHealthReply});
+  await h.state();h.listeners.activated({tabId:2});const s=await h.settle();
+  assert.equal(s.health.level,'warning');assert.match(s.health.note,/identity row/);assert.equal(h.badges.at(-1),'!');
+});
+
+
+test('a successful source probe expires and a later missing response restores the stale warning',async()=>{
+  let now=Date.now(),live=true;
+  const h=await harness({museDiscordComms:staleHealthState()},{now:()=>now,healthProbe:()=>live?liveHealthReply():Promise.reject(new Error('Receiver gone'))});
+  await h.state();h.listeners.activated({tabId:2});await h.settle();
+  now+=10001;live=false;h.listeners.activated({tabId:2});const s=await h.settle();
+  assert.equal(h.messages.filter(x=>x.type==='SOURCE_HEALTH').length,2);
+  assert.equal(s.health.sourceProbeAt,0);assert.equal(s.health.level,'error');assert.match(s.health.note,/heartbeat stale/);
+  assert.equal(s.healthHistory[0].level,'error');assert.equal(s.healthHistory[1].level,'ok');
 });

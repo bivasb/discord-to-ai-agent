@@ -8,7 +8,7 @@ export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.8";
+export const VERSION = "0.2.9";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
@@ -326,7 +326,7 @@ export function recoverInterrupted(state) {
 
 export function healthStatus(state, now=Date.now(), tabs={}) {
   if(!state.config.enabled)return {level:'paused',label:'OFF',note:'Capture paused'};
-  const since=Math.max(state.session.startedAt||0,state.sourceHeartbeatAt||0);
+  const since=Math.max(state.session.startedAt||0,state.sourceHeartbeatAt||0,tabs.sourceProbeAt||0);
   if(state.sourceError)return {level:'error',label:'!',note:'Local storage write failed; capture may be delayed.'};
   if(tabs.source===false)return {level:'error',label:'!',note:'Discord tab is closed, discarded, frozen, or on another channel.'};
   if(now-since>10000)return {level:'error',label:'!',note:'Discord heartbeat stale (>10 seconds). Open the selected channel.'};

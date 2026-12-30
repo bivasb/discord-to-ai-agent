@@ -107,6 +107,8 @@ function render(updateForm) {
   const age = state.sourceHeartbeatAt ? Math.floor((Date.now() - state.sourceHeartbeatAt) / 1000) : null;
   $('heartbeat').textContent = age === null ? 'No source heartbeat yet.' : `Last Discord heartbeat: ${age}s ago${age > 10 ? ' · Tab may be frozen or unloaded.' : ''}`;
   $('health').textContent=state.health?.note||'';
+  if(state.health?.sourceProbeAt&&Date.now()-state.health.sourceProbeAt<10000)
+    $('heartbeat').textContent+=' · source watcher verified by direct probe';
   $('metrics').textContent=state.sourceMetrics ? `Message rows: ${state.sourceMetrics.identifiedRows} identified / ${state.sourceMetrics.visibleRows} mounted · ${state.sourceMetrics.extractedTextRows??0} text extracted`:'';
   $('health-notify').checked=Boolean(c.notifyHealth);
   $('source-details').textContent=state.sourceMetrics?JSON.stringify(state.sourceMetrics,null,2):'Waiting for source metrics.';
@@ -235,7 +237,7 @@ $('skip-pending').addEventListener('click', () => run(async () => {
 $('export-diagnostics').addEventListener('click',()=>{
   const data={schema:1,exportedAt:new Date().toISOString(),extensionVersion:state.extensionVersion,
     sourceStatus:state.sourceStatus,sourceHeartbeatAt:state.sourceHeartbeatAt,
-    sourceMetrics:state.sourceMetrics||null,counts:{queued:state.queue.length,coalesced:state.duplicatesSuppressed||0},
+    sourceMetrics:state.sourceMetrics||null,health:state.health||null,healthHistory:state.healthHistory||[],counts:{queued:state.queue.length,coalesced:state.duplicatesSuppressed||0},
     events:state.activity};
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download='discord-relay-diagnostics.json';a.click();
