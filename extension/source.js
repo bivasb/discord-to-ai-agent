@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '0.2.3';
+  const VERSION = '0.2.4';
   if (globalThis.__mdcSource?.version === VERSION) return;
   globalThis.__mdcSource?.dispose?.();
   const dom = globalThis.__mdcDom;
@@ -7,15 +7,14 @@
   let config=null,epoch='',startedAt=0,revision=-1,seenBefore=0,seenCursor=null;
   let observer,discovery,list,heartbeat,polling=false,disposed=false,watching=false,frameTimer=null,frameId=null;
   const seen=new Set(), pending=new Map(), dirtyRows=new Set(), extracted=new Set();
+  // Text last handed to the worker per ID. Capture filters and classification
+  // live in the worker, never here: this script must not discard a post, but
+  // a changed text for a known ID is a late fragment or an edit and must be
+  // handed over again so the queued copy can be updated.
+  const sentText=new Map();
   const request=payload=>chrome.runtime.sendMessage(payload);
   const currentPage=()=>config?.source?.url===location.href;
   const idTime=id=>Number((BigInt(id)>>22n)+1420070400000n);
-  const terms=value=>String(value||'').split(/[,\n]+/).map(x=>dom.clean(x).toLowerCase()).filter(Boolean);
-  function eligible(item) {
-    const authors=terms(config?.filterAuthors),keywords=terms(config?.filterKeywords);
-    return (!authors.length || authors.includes(dom.clean(item.author).toLowerCase()) && dom.clean(item.author).toLowerCase()!=='unknown author')
-      && (!keywords.length || keywords.some(term=>dom.clean(item.text).toLowerCase().includes(term)));
-  }
   function clearPending() {
     for(const entry of pending.values()) clearTimeout(entry.timer);
     pending.clear();
@@ -23,7 +22,6 @@
   async function flush(id) {
     const entry=pending.get(id);
     if(!entry||entry.sending||!config?.enabled||!currentPage()||disposed) return;
-    if(!eligible(entry.item)){pending.delete(id);return;}
     const capturedEpoch=epoch;
     entry.sending=true;
     try {
@@ -33,16 +31,20 @@
       const reason=reply.result.reason;
       if(reason==='queue-full'){entry.sending=false;return;}
       pending.delete(id);
-      if(reply.result.accepted||['duplicate','duplicate-content','text-too-long','invalid-id','outside-session'].includes(reason))seen.add(id);
+      if(reply.result.accepted||['duplicate','duplicate-content','text-too-long','invalid-id','outside-session'].includes(reason)){seen.add(id);sentText.set(id,entry.item.text);}
     } catch {if(pending.get(id)===entry)entry.sending=false;}
   }
   function remember(item,row) {
     if(item.text)extracted.add(item.id);
-    if(!config?.enabled||!currentPage()||seen.has(item.id)||idTime(item.id)<startedAt-1000||idTime(item.id)<=seenBefore)return;
+    if(!config?.enabled||!currentPage()||idTime(item.id)<startedAt-1000||idTime(item.id)<=seenBefore)return;
+    // Known IDs are skipped only when the text is unchanged. An ID learned
+    // from a baseline or a prior session has no recorded text, so its edits
+    // stay skipped; an ID captured this session re-enters when its text
+    // changes, and the worker decides whether the queue may still update.
+    if(seen.has(item.id)&&(!sentText.has(item.id)||sentText.get(item.id)===item.text))return;
     const old=pending.get(item.id);
     if(old?.sending)return;
-    // An incomplete or newly filtered row must not flush an earlier fragment.
-    if(!item.text||!eligible(item)){
+    if(!item.text){
       if(old&&old.row===row){clearTimeout(old.timer);pending.delete(item.id);}
       return;
     }
@@ -64,9 +66,13 @@
     const changed=new Map(),cache=new WeakMap();
     for(const row of batch){
       const id=dom.rowIdentity(row);
-      if(!id||seen.has(id))continue;
+      if(!id)continue;
       const item=dom.extract(row,cache);
       if(!item)continue;
+      // A seen ID is only done when its text is unchanged. A changed text is
+      // a late fragment or an edit and goes back through remember(), which
+      // hands it to the worker for a queue update.
+      if(seen.has(id)&&(!sentText.has(id)||sentText.get(id)===item.text))continue;
       const prior=changed.get(id);
       if(!prior||(!prior.item.text&&item.text)||(item.text&&item.author&&!prior.item.author))changed.set(id,{item,row});
     }
@@ -126,7 +132,7 @@
     const changed=epoch!==state.session.epoch;
     config=state.config;epoch=state.session.epoch;startedAt=state.session.startedAt;revision=state.revision;
     seenBefore=state.seenBefore||0;
-    if(changed){seen.clear();extracted.clear();clearPending();}
+    if(changed){seen.clear();sentText.clear();extracted.clear();clearPending();}
     if(seen.size>15000)for(const id of seen)if(idTime(id)<=seenBefore)seen.delete(id);
     while(extracted.size>15000)extracted.delete(extracted.values().next().value);
     for(const id of [...state.seen,...state.session.baseline]){

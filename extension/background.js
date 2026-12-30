@@ -16,13 +16,33 @@ async function state() {
       const values = await chrome.storage.local.get([STORAGE_KEY,...Object.values(STORAGE_KEYS)]);
       const meta = values[STORAGE_KEYS.meta];
       const fresh = meta?.storageSchema === STORAGE_SCHEMA;
-      if(fresh && (!values[STORAGE_KEYS.config]?.config || !Array.isArray(values[STORAGE_KEYS.queue]) || !Array.isArray(values[STORAGE_KEYS.seen]) || !values[STORAGE_KEYS.journal]))
-        throw new Error('Relay storage is incomplete. Do not delete the remaining keys; restore your queue backup.');
-      const result = migrateState(fresh ? {...meta,...values[STORAGE_KEYS.config],
-        queue:values[STORAGE_KEYS.queue] || [],seen:values[STORAGE_KEYS.seen] || [],
-        journal:values[STORAGE_KEYS.journal] || {}} : values[STORAGE_KEY]);
+      const incomplete = fresh && (!values[STORAGE_KEYS.config]?.config || !Array.isArray(values[STORAGE_KEYS.queue]) || !Array.isArray(values[STORAGE_KEYS.seen]) || !values[STORAGE_KEYS.journal]);
+      let result;
+      if (incomplete) {
+        // Never brick the relay over one missing section. Rebuild from the
+        // legacy snapshot when one survives, then overlay every split
+        // section that did survive, so a damaged key loses as little as
+        // possible and the controls stay usable.
+        const base = values[STORAGE_KEY] ? migrateState(values[STORAGE_KEY]) : initialState();
+        if (values[STORAGE_KEYS.config]?.config) {
+          base.config = {...base.config,...values[STORAGE_KEYS.config].config};
+          if (values[STORAGE_KEYS.config].session) base.session = values[STORAGE_KEYS.config].session;
+        }
+        if (Array.isArray(values[STORAGE_KEYS.queue])) base.queue = values[STORAGE_KEYS.queue];
+        if (Array.isArray(values[STORAGE_KEYS.seen])) base.seen = values[STORAGE_KEYS.seen];
+        if (values[STORAGE_KEYS.journal]) base.journal = values[STORAGE_KEYS.journal];
+        result = migrateState(base);
+        result.sourceStatus = 'Relay storage was incomplete. Recovered what survived; check the queue and reconnect tabs if needed.';
+        addActivity(result,'Storage recovery: a saved section was missing, so the relay loaded what survived instead of failing.','warning');
+      } else {
+        result = migrateState(fresh ? {...meta,...values[STORAGE_KEYS.config],
+          queue:values[STORAGE_KEYS.queue] || [],seen:values[STORAGE_KEYS.seen] || [],
+          journal:values[STORAGE_KEYS.journal] || {}} : values[STORAGE_KEY]);
+      }
       await save(result,sections);
-      if (values[STORAGE_KEY] && chrome.storage.local.remove) { try{await chrome.storage.local.remove(STORAGE_KEY);}catch(error){console.warn('Legacy storage cleanup:',error.message);} }
+      // The legacy key is kept as the migration snapshot. It is the fallback
+      // above if a split section is ever lost, and it keeps a downgrade to
+      // the previous release from coming up empty.
       return result;
     })().catch(error => { loaded = undefined; throw error; });
   }
@@ -350,7 +370,8 @@ async function handle(message, sender) {
       // Otherwise a quota error could turn a retry into a false duplicate.
       const candidate = {...value,queue:[...value.queue],seen:[...value.seen],activity:[...value.activity]};
       const result = acceptMessage(candidate, message);
-      if (result.accepted) addActivity(candidate, `Captured ${result.message.id}.`);
+      if (result.accepted && result.updated) addActivity(candidate, `Updated queued ${result.message.id} (edit or late fragment).`);
+      else if (result.accepted) addActivity(candidate, `Captured ${result.message.id}.`);
       if (result.reason === 'duplicate-content') addActivity(candidate,`Duplicate ${message.id} suppressed (matches ${result.duplicateOf}).`);
       if (['text-too-long', 'queue-full', 'invalid-id'].includes(result.reason)) {
         addActivity(candidate, `Message rejected: ${result.reason}.`, 'warning');

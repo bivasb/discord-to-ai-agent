@@ -142,7 +142,8 @@ function render(updateForm) {
     article.append(head, pre);
     if (item.note || item.status === 'pending') {
       const p = document.createElement('p'); p.className = 'item-note';
-      p.textContent = item.note || (c.mode === 'queue' ? 'Saved locally. Click Send to Muse below to forward this text.'
+      p.textContent = item.note || (item.filteredOut ? 'Outside the capture filters. Kept for review, not discarded.'
+        : c.mode === 'queue' ? 'Saved locally. Click Send to Muse below to forward this text.'
         : !c.enabled ? 'Delivery paused. Use Send to Muse or start capture.' : 'Waiting to deliver to Muse.');
       article.append(p);
     }

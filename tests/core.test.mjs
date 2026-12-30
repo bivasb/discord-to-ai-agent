@@ -29,8 +29,20 @@ test('deduplication persists across a serialized state reload', () => {
   const s = running(); assert.equal(acceptMessage(s,message(),NOW+100).accepted,true);
   const reloaded = JSON.parse(JSON.stringify(s)); assert.equal(acceptMessage(reloaded,message(),NOW+200).reason,'duplicate');
 });
-test('an edited post does not forward twice', () => {
-  const s = running(); acceptMessage(s,message(),NOW+100); assert.equal(acceptMessage(s,message({text:'Edited'}),NOW+200).reason,'duplicate');
+test('an edited post updates the queued copy instead of forwarding twice', () => {
+  const s = running(); acceptMessage(s,message(),NOW+100);
+  const result = acceptMessage(s,message({text:'Edited'}),NOW+200);
+  assert.equal(result.accepted,true); assert.equal(result.updated,true);
+  assert.equal(s.queue.length,1); assert.equal(s.queue[0].text,'Edited');
+  assert.equal(acceptMessage(s,message({text:'Edited'}),NOW+300).reason,'duplicate');
+});
+test('a late fragment completes a pending message, but never a submitted one', () => {
+  const s = running(); acceptMessage(s,message({text:'Taking'}),NOW+100);
+  assert.equal(acceptMessage(s,message({text:'Taking SPY 600C'}),NOW+200).updated,true);
+  assert.equal(s.queue[0].text,'Taking SPY 600C');
+  s.queue[0].status='submitted';
+  assert.equal(acceptMessage(s,message({text:'Taking SPY 600C, edited after send'}),NOW+300).reason,'duplicate');
+  assert.equal(s.queue[0].text,'Taking SPY 600C');
 });
 test('separate posts with identical text within two seconds are suppressed', () => {
   const s = running(); acceptMessage(s,message(),NOW+100);
@@ -133,11 +145,15 @@ test('stress audit: 1000 unique messages, 3000 replay and alias events, regular 
   assert.ok(s.queue.every(x=>x.status==='submitted'));
 });
 
-test('optional filters match exact author names and any literal keyword, not regex',()=>{
+test('filters flag non-matching captures for review and never discard them',()=>{
   const s=running();s.config.filterAuthors='AlertBot, Alice';s.config.filterKeywords='taking, trim';
-  assert.equal(acceptMessage(s,{id:idAt(NOW+10,1),text:'taking test',author:'Other',epoch:s.session.epoch},NOW+20).reason,'filtered');
-  assert.equal(acceptMessage(s,{id:idAt(NOW+10,2),text:'ordinary chat',author:'AlertBot',epoch:s.session.epoch},NOW+20).reason,'filtered');
-  assert.equal(acceptMessage(s,{id:idAt(NOW+10,3),text:'TRIM test',author:'alertbot',epoch:s.session.epoch},NOW+20).accepted,true);
+  const wrongAuthor=acceptMessage(s,{id:idAt(NOW+10,1),text:'taking test',author:'Other',epoch:s.session.epoch},NOW+20);
+  const wrongText=acceptMessage(s,{id:idAt(NOW+10,2),text:'ordinary chat',author:'AlertBot',epoch:s.session.epoch},NOW+20);
+  const matching=acceptMessage(s,{id:idAt(NOW+10,3),text:'TRIM test',author:'alertbot',epoch:s.session.epoch},NOW+20);
+  assert.equal(wrongAuthor.accepted,true); assert.equal(wrongAuthor.message.filteredOut,true);
+  assert.equal(wrongText.accepted,true); assert.equal(wrongText.message.filteredOut,true);
+  assert.equal(matching.accepted,true); assert.equal(matching.message.filteredOut,undefined);
+  assert.equal(s.queue.length,3);
 });
 
 test('journal recovery distinguishes reserved, staged, submitted, and ambiguous click phases',()=>{

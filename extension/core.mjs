@@ -8,7 +8,7 @@ export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.3";
+export const VERSION = "0.2.4";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
@@ -188,16 +188,34 @@ export function acceptMessage(state, raw, now = Date.now()) {
   if (createdAt < state.session.startedAt - 1000 || createdAt > now + 30000) {
     return {accepted: false, reason: 'outside-session'};
   }
-  if (createdAt <= (state.seenBefore || 0) || state.session.baseline.includes(id) || state.seen.includes(id) || state.queue.some(x => x.id === id)) return {accepted: false, reason: 'duplicate'};
   const text = cleanText(raw.text);
   if (!text) return {accepted: false, reason: 'no-text'};
-  if (!matchesFilter({text,author:raw.author},state.config)) return {accepted:false,reason:'filtered'};
   if (text.length > MAX_TEXT) return {accepted: false, reason: 'text-too-long'};
+  // A message still waiting in the queue has not been delivered anywhere.
+  // If Discord finishes rendering it (a late embed, a second fragment) or the
+  // author edits it, update the saved copy instead of discarding the complete
+  // text as a duplicate. Anything already dispatching, staged, submitted or
+  // skipped is final and stays a duplicate.
+  const waiting = state.queue.find(x => x.id === id && x.status === 'pending');
+  if (waiting) {
+    const author = cleanText(raw.author).slice(0, 200) || 'Unknown author';
+    if (waiting.text === text && waiting.author === author) return {accepted: false, reason: 'duplicate'};
+    waiting.text = text;
+    waiting.author = author;
+    waiting.capturedAt = now;
+    if (matchesFilter({text,author},state.config)) delete waiting.filteredOut; else waiting.filteredOut = true;
+    return {accepted: true, updated: true, message: waiting};
+  }
+  if (createdAt <= (state.seenBefore || 0) || state.session.baseline.includes(id) || state.seen.includes(id) || state.queue.some(x => x.id === id)) return {accepted: false, reason: 'duplicate'};
   const message = {
     id, text, author: cleanText(raw.author).slice(0, 200) || 'Unknown author',
     createdAt, capturedAt: now, sourceUrl: state.config.source.url,
     status: 'pending', note: '', nextAttemptAt: 0
   };
+  // Filters never discard a capture. Author extraction can fail or a display
+  // name can change, and a discarded post cannot be recovered. A non-matching
+  // message is flagged for review in the queue instead.
+  if (!matchesFilter(message,state.config)) message.filteredOut = true;
   const alias = state.queue.find(item => !item.note?.startsWith('Duplicate of ') && duplicateContent(item, message));
   if (alias) {
     rememberId(state, id);

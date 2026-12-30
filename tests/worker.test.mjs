@@ -365,14 +365,34 @@ test('capture writes queue and seen keys but never rewrites unchanged config or 
   await h.command({type:'SET_CONFIG',includeMetadata:false});
   assert.deepEqual(h.writes.at(-1).sort(),[STORAGE_KEYS.meta,STORAGE_KEYS.config].sort());
 });
-test('worker independently enforces source filters even if source cached old settings',async()=>{
+test('worker flags filtered captures for review instead of discarding them',async()=>{
   const h=await harness();await h.connect();await h.command({type:'START'});
   await h.command({type:'SET_CONFIG',filterAuthors:'ALERTBOT',filterKeywords:'taking'});
   const epoch=(await h.state()).session.epoch;
-  const bad=await h.command({type:'CAPTURE',id:idAt(Date.now(),1),text:'taking test',author:'Other',epoch},h.source);
+  const flagged=await h.command({type:'CAPTURE',id:idAt(Date.now(),1),text:'taking test',author:'Other',epoch},h.source);
   const good=await h.command({type:'CAPTURE',id:idAt(Date.now(),2),text:'taking test',author:'AlertBot',epoch},h.source);
-  assert.equal(bad.result.reason,'filtered');assert.equal(good.result.accepted,true);
-  assert.equal((await h.state()).queue.length,1);
+  assert.equal(flagged.result.accepted,true);assert.equal(good.result.accepted,true);
+  const queue=(await h.state()).queue;
+  assert.equal(queue.length,2);assert.equal(queue[0].filteredOut,true);assert.equal(queue[1].filteredOut,undefined);
+});
+test('incomplete split storage recovers surviving sections instead of bricking the worker',async()=>{
+  const seedState=initialState();seedState.version=2;seedState.extensionVersion=VERSION;
+  const {config,session,queue,seen,journal,...meta}=seedState;
+  const surviving={id:idAt(Date.now(),7),text:'Survives recovery',author:'Alice',createdAt:Date.now(),capturedAt:Date.now(),sourceUrl,status:'pending',note:'',nextAttemptAt:0};
+  const seed={[STORAGE_KEYS.meta]:{...meta,storageSchema:1,revision:4,workerLoadedAt:0},
+    [STORAGE_KEYS.queue]:[surviving],[STORAGE_KEYS.seen]:[surviving.id],[STORAGE_KEYS.journal]:{}};
+  const h=await harness(seed);const s=await h.state();
+  assert.equal(s.queue.length,1);assert.equal(s.queue[0].text,'Survives recovery');
+  assert.match(s.sourceStatus,/incomplete/);
+});
+test('a late fragment updates a pending queue item through the worker',async()=>{
+  const h=await harness();await h.connect();await h.command({type:'START'});
+  const epoch=(await h.state()).session.epoch;const id=idAt(Date.now(),3);
+  const first=await h.command({type:'CAPTURE',id,text:'Taking',author:'Alice',epoch},h.source);
+  const second=await h.command({type:'CAPTURE',id,text:'Taking SPY 600C',author:'Alice',epoch},h.source);
+  assert.equal(first.result.accepted,true);assert.equal(second.result.updated,true);
+  const queue=(await h.state()).queue;
+  assert.equal(queue.length,1);assert.equal(queue[0].text,'Taking SPY 600C');
 });
 test('durable acknowledgment survives lost receiver reply and never blindly resends',async()=>{
   const h=await harness();await h.connect();await h.command({type:'START'});await h.capture('Confirm receipt');

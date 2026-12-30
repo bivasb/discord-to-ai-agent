@@ -8,7 +8,7 @@ What's the point of paying for real-time trade alerts if you're never there to s
 
 This open-source Chrome extension captures new text messages from a selected Discord channel and forwards them to a selected Muse chat. Trading is the flagship use case, but the message-routing concept applies to many AI workflows.
 
-**0.2.3 release candidate · Muse integration · Chrome 120+ · MIT license**
+**0.2.4 release candidate · Muse integration · Chrome 120+ · MIT license**
 
 > [!WARNING]
 > **ChatGPT integration — known issue (December 24, 2026):** Send button selection and automatic submission are currently unreliable. Messages may appear in the composer without being sent. Do not rely on ChatGPT for unattended delivery. Muse is the currently working, recommended destination. Claude and Grok remain experimental and have not been verified on live signed-in sites.
@@ -20,17 +20,18 @@ Watch it work end to end. A message posts in Discord on the left, and the extens
 - [Watch the 72 second demo on X](https://x.com/asknaksha/status/2136237925121871967)
 - [Watch the recording here on GitHub](assets/demo.mp4)
 
-## What's new in 0.2.3
+## What's new in 0.2.4
 
 - ⚡ Faster text capture: 75 ms quiet period for complete messages (plus a short mutation batch), with a 1.8 s cap for changing fragments.
-- 🧠 Incremental extraction from the Discord message list, fallback identifiers, and a per-batch author cache.
-- 💾 Split local storage, zero routine heartbeat writes, and seen-ID deltas instead of full-list syncs.
+- 🧩 A late fragment or an edit updates a message still waiting in the queue, instead of the complete text being discarded as a duplicate.
+- 🧠 Incremental extraction from the Discord message list, fallback identifiers, and a per-batch author cache. The canonical message row outranks a structural fallback element with the same ID.
+- 💾 Split local storage, zero routine heartbeat writes, and seen-ID deltas instead of full-list syncs. If a split section is ever lost, the relay recovers what survived instead of failing to load.
 - 🚦 Health badge, row-count diagnostics, and optional desktop alerts for stale heartbeat, inaccessible tabs, and blocked delivery.
-- 🔍 Optional author and keyword filters applied before queuing. Leave them blank to capture all text.
+- 🔍 Optional author and keyword filters flag non-matching captures in the queue for review. They never discard a message, because an author name can be misread or change.
 - 🛡️ Durable delivery journal and fresh Send verification. Uncertain clicks still require manual review.
-- 🧩 Modern editor insertion events with compatibility fallbacks; a single manifest version checked at build time.
+- ✍️ Editor insertion keeps the proven native path first; modern event and Range insertion are fallbacks only when it does nothing, and a partial insertion is never stacked over.
 
-**No OCR, no direct trading path.** Muse remains the destination. The 0.2.3 changes passed automated regression tests, but live signed-in Muse validation is pending. The prior live-tested version remains available at [0.2.2](https://github.com/bivasb/discord-to-ai-agent/tree/15fbadcbd1dc31fe409ac3c00d9e98640c56691c). **Export the queue before upgrading:** v0.2.2 cannot read v0.2.3’s split storage if rolled back.
+**No OCR, no direct trading path.** Muse remains the destination. The 0.2.4 changes passed automated regression tests, but live signed-in Muse validation is pending. The prior live-tested version remains available at [0.2.2](https://github.com/bivasb/discord-to-ai-agent/tree/15fbadcbd1dc31fe409ac3c00d9e98640c56691c). **Export the queue before upgrading:** on rollback, v0.2.2 reads only the legacy snapshot kept from migration time, not changes made afterwards in the split storage.
 
 ## How it works
 
@@ -88,7 +89,7 @@ The extension can capture text in posts that also contain screenshots, but it do
 
 ## Optional filters and health monitoring
 
-Open **Capture new messages → Optional capture filters and alerts**. Author names are matched exactly (case-insensitive, comma separated); keywords are literal case-insensitive phrases, any of which can match. When both are configured, both must match. Capture filters apply to new posts only, not existing queue entries. Unknown authors are excluded when author filtering is active. Leave the filters blank to retain existing behavior.
+Open **Capture new messages → Optional capture filters and alerts**. Author names are matched exactly (case-insensitive, comma separated); keywords are literal case-insensitive phrases, any of which can match. When both are configured, both must match for a capture to count as matching. Filters only flag: a non-matching capture, including one whose author could not be read, is still saved and marked in the queue for review. Leave the filters blank to capture without flags.
 
 The toolbar badge shows **ON** (healthy capture), a waiting count, **OFF** (paused), or **!** (degraded). Desktop alerts are optional and require Chrome's notification permission. In the popup, compare mounted message rows with identified rows and extracted text counts. Image-only posts are intentionally excluded, so the text count need not equal the identified count. The watchdog checks for a heartbeat older than 10 seconds and blocked automatic delivery; while Chrome's service worker sleeps, its 30-second alarm is the fallback. Sleeping/discarded tabs or a stopped browser cannot guarantee immediate alerts.
 

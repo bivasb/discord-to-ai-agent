@@ -67,10 +67,16 @@ test('continuous text fragments retain a finite 1.8 second cap',async()=>{
   for(let i=0;i<40;i++){await h.advance(50);h.change(row,'Fragment '+i);}
   assert.equal(h.captures.length,1);assert.ok(h.captures[0].at-1800000000000<=1816);h.dispose();
 });
-test('author and keyword filtering happens before CAPTURE is sent',async()=>{
+test('capture filters never drop a post at the source; the worker flags instead',async()=>{
   const h=harness({filterAuthors:'AlertBot',filterKeywords:'taking,trim'});await h.ready();
   h.push('taking test','Other');h.push('ordinary chat','AlertBot');h.push('Taking test','ALERTBOT');
-  await h.advance(100);assert.deepEqual(h.captures.map(x=>x.text),['Taking test']);h.dispose();
+  await h.advance(100);assert.deepEqual(h.captures.map(x=>x.text),['taking test','ordinary chat','Taking test']);h.dispose();
+});
+test('a late fragment for an already captured ID is handed over again for a queue update',async()=>{
+  const h=harness();await h.ready();const row=h.push('Taking');
+  await h.advance(100);assert.equal(h.captures.length,1);
+  h.change(row,'Taking SPY 600C');await h.advance(100);
+  assert.equal(h.captures.length,2);assert.equal(h.captures[1].text,'Taking SPY 600C');h.dispose();
 });
 test('heartbeat does not re-extract every row when the message list is stable',async()=>{
   const h=harness();await h.ready();h.push('One');await h.advance(100);

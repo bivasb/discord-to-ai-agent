@@ -1,6 +1,6 @@
 # Discord Automation for Muse
 
-Version 0.2.3 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
+Version 0.2.4 of a local Chrome extension that forwards new Discord message text to one selected Muse chat.
 
 The extension reads Discord's page elements and operates Muse's chat composer. It uses no OCR, AI model, relay server, Discord account token, or trading API. Capturing and queuing happen on your computer. Clicking Send transmits the selected message text to Muse through your signed-in browser session.
 
@@ -62,7 +62,7 @@ No personal Discord channel, Muse thread URL, account token, credentials, chat h
 - Waits when a recognizable Stop response control is present or the composer already contains a draft.
 - Leaves uncertain deliveries for manual review instead of automatically sending them again.
 
-## Update an existing installation to 0.2.3
+## Update an existing installation to 0.2.4
 
 1. Replace the project files in the same folder you originally loaded. Keep the folder path unchanged.
 2. In `chrome://extensions`, click **Reload** on the existing extension. Do not remove it or load a second copy; the existing extension's local queue should remain attached to that installation.
@@ -198,7 +198,7 @@ python3 scripts/package-project.py
 - The queue export contains captured message text and source metadata. It is created only when you click **Export queue**.
 - Successful forwarding shares the queued content with Muse. Your normal Muse subscription and service behavior apply.
 - Captions are copied as text. Words present only inside images are not extracted.
-- The watcher batches mutations (animation frame or 16 ms timer fallback) and waits for a 75 ms text quiet period, capped at 1.8 seconds for a constantly changing post, before saving. Very late edits after capture are excluded.
+- The watcher batches mutations (animation frame or 16 ms timer fallback) and waits for a 75 ms text quiet period, capped at 1.8 seconds for a constantly changing post, before saving. A later fragment or edit updates the saved copy while the message is still waiting in the queue; once delivery has started, the saved copy is final and later edits are excluded.
 - Creation times come from Discord message IDs. Keep your computer's clock accurate.
 - Maximum single-post text length is 16,000 characters. Longer text is rejected with a visible activity entry, never silently truncated.
 - Maximum unfinished queue size is 500. If full, the source retains unsaved candidates in memory and retries while that page remains loaded. Clear the backlog before relying on further capture.
@@ -232,24 +232,24 @@ python3 scripts/package-project.py
 - [Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
 
 
-## 0.2.3 internals and recovery
+## 0.2.4 internals and recovery
 
 ### Incremental capture
 
 The selected message list is observed instead of the whole body. A brief child-list-only discovery observer runs while the list is missing; the list parent and heartbeat detect remounts. Relevant text-node mutations remain enabled **inside message content only** because fragmented messages can arrive as an edit of an existing text node. Nested reaction-only changes are excluded unless they affect a relevant message row or semantic content. Dirty rows are deduplicated and processed as a batch, with an author cache scoped to that batch (Discord may recycle nodes). Canonical snowflakes remain authoritative; a second identity strategy accepts a unique owned message-content snowflake in a structural row or an explicit numeric message ID plus a unique semantic body. Conflicting or ambiguous identities fail closed. The health metric counts mounted structural rows independently of identity selectors. It is diagnostic, not proof of complete delivery.
 
-Author and keyword filters are optional, matched case-insensitively, and enforced both in the source script and in the worker. Filters affect future captures and do not remove existing queue entries. When an author filter is active, an unknown author is not forwarded. Grouped posts may inherit the displayed group author; verify the filter with benign messages before relying on it.
+Author and keyword filters are optional and matched case-insensitively in the worker only. Filters never discard a capture: a non-matching message, including one whose author could not be read, is saved with a flag and shown in the queue for review. Discarding at capture time would make a misread author name or a changed display name unrecoverable, so the filter is a triage aid, not a gate. Grouped posts may inherit the displayed group author, which is another reason a mismatch means "check this one", not "this never happened".
 
 ### Storage and delivery journal
 
-The legacy monolithic key is migrated in one multi-key storage write to config/session, queue, seen IDs, journal and metadata keys. The legacy key is removed after successful migration. Queue and seen changes are committed together before accepting a capture; routine heartbeats write nothing and use a monotonic seen cursor to request only new IDs (full snapshot on session/reload or cursor reset). Queue mutations and journal changes remain serialized. Do not delete or manually edit the split keys.
+The legacy monolithic key is migrated in one multi-key storage write to config/session, queue, seen IDs, journal and metadata keys. The legacy key is retained afterwards as the migration snapshot and as a recovery fallback. Queue and seen changes are committed together before accepting a capture; routine heartbeats write nothing and use a monotonic seen cursor to request only new IDs (full snapshot on session/reload or cursor reset). Queue mutations and journal changes remain serialized. Do not delete or manually edit the split keys. If a split section is ever missing or damaged, the worker no longer refuses to load: it rebuilds from the legacy snapshot when one survives, overlays every split section that did survive, marks the status as recovered, and leaves the controls usable so the queue can be inspected and repaired.
 
-The queue reservation persists an attempt ID and exact destination. The receiver must persist **preparing** before editing, **clicking** before activating Send, and **submitted** only after seeing the composer clear. If a reply or receiver disappears, a durable submitted receipt restores completion, a reserved-but-never-started attempt can retry, and a durable staged receipt restores the exact draft. An interrupted preparing or clicking phase remains in review because the draft or send may be uncertain. A composer clear is still a UI acknowledgment, not a server receipt or an exactly-once guarantee. Strict queue ordering remains deliberate; use optional filters to keep unrelated traffic out rather than bypass uncertain sends.
+The queue reservation persists an attempt ID and exact destination. The receiver must persist **preparing** before editing, **clicking** before activating Send, and **submitted** only after seeing the composer clear. If a reply or receiver disappears, a durable submitted receipt restores completion, a reserved-but-never-started attempt can retry, and a durable staged receipt restores the exact draft. An interrupted preparing or clicking phase remains in review because the draft or send may be uncertain. A composer clear is still a UI acknowledgment, not a server receipt or an exactly-once guarantee. Strict queue ordering remains deliberate; use the optional filter flags to spot unrelated traffic in the queue rather than bypass uncertain sends.
 
 ### Composer interaction
 
-Modern synthetic paste/beforeinput events are tried first; no OS clipboard access is required. The native insertText command remains a compatibility fallback for unhandled events, and a Selection/Range fallback covers unavailable native editing. A partial insertion or an editor that claimed an event is never overwritten. The receiver verifies exact text, two stable Send reads, and a fresh uncached final check after the durable click-intent write. A scoped composer mutation observer invalidates cached icon signatures between checks when possible; the timer and global final busy checks remain safety fallbacks.
+The native insertText command, the path the previous release was verified on, is tried first. Synthetic paste and beforeinput events (no OS clipboard access required) and a Selection/Range insertion are fallbacks, attempted only when the previous path left the editor completely untouched. A partial insertion stops everything and is never stacked over by another path. The receiver verifies exact text, two stable Send reads, and a fresh uncached final check after the durable click-intent write. A scoped composer mutation observer invalidates cached icon signatures between checks when possible; the timer and global final busy checks remain safety fallbacks.
 
 ### Version and testing
 
-The manifest is the canonical version. `npm run sync-version` generates the stamps in the worker/core and classic scripts from it; `npm test` rejects a mismatched checkout. Packaging also synchronizes version stamps. No build is needed to run the checked-in extension. After upgrading, reload the existing extension, refresh both tabs, and reconnect; capture is paused automatically. Live browser testing remains required before unattended operation. The prior v0.2.2 commit is linked in the README. Export and preserve the queue before upgrade; v0.2.2 cannot read the new split storage. Rolling back creates a separate legacy store; do not assume pending records will carry over or automatically replay them.
+The manifest is the canonical version. `npm run sync-version` generates the stamps in the worker/core and classic scripts from it; `npm test` rejects a mismatched checkout. Packaging also synchronizes version stamps. No build is needed to run the checked-in extension. After upgrading, reload the existing extension, refresh both tabs, and reconnect; capture is paused automatically. Live browser testing remains required before unattended operation. The prior v0.2.2 commit is linked in the README. Export and preserve the queue before upgrade; on rollback, v0.2.2 reads the legacy snapshot kept from migration time, not changes made afterwards in the split storage, so do not assume recent pending records will carry over or automatically replay them.

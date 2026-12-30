@@ -204,6 +204,16 @@ test('partially inserted editor text is never overwritten by another fallback',(
   assert.equal(h.dom.readInput(h.el),'Partial');
 });
 
+test('a canonical row outranks a structural fallback row resolving to the same ID',()=>{
+  const id=idAt(stamp);
+  const structural=new Element('li',{id:'new-layout'},[
+    new Element('span',{id:'message-username-'+id},['Alice']),
+    new Element('div',{id:'message-content-'+id},['Same text'])]);
+  const real=discordRow(id,'Same text','Alice');
+  const list=new Element('ol',{'aria-label':'Channel messages'},[structural,real]);
+  const dom=load(list);const found=dom.rows(list);
+  assert.equal(found.length,1);assert.equal(found[0].row,real);assert.equal(found[0].item.text,'Same text');
+});
 test('health flags structural message rows even if Discord changes every ID selector',()=>{
   const row=new Element('li',{id:'new-unknown-layout'},['Unrecognized text']);
   const list=new Element('ol',{'aria-label':'Channel messages'},[row]);

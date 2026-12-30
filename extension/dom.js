@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__mdcDom?.version === '0.2.3') return;
+  if (globalThis.__mdcDom?.version === '0.2.4') return;
   const CONTENT = '[id^="message-content-"]';
   const CONTENT_HINTS='[data-testid="message-content"], [class*="messageContent"]';
   const STRUCTURAL = 'li, [role="listitem"], [data-message-id]';
@@ -115,12 +115,19 @@
     return [...found];
   }
   function rows(root=document) {
-    const map=new Map(),cache=new WeakMap();
+    const map=new Map(),cache=new WeakMap(),canonical=new Map();
     for(const row of candidates(root)) {
       const item=extract(row,cache);
       if(!item) continue;
+      // When a structural fallback element and the canonical message row
+      // resolve to the same ID, the canonical row is authoritative. A
+      // wrapper must never outrank the message it wraps.
+      const isCanonical=canonicalIdentity(row)===item.id;
       const prior=map.get(item.id);
-      if (!prior || (!prior.item.text&&item.text) || (item.text&&item.author&&!prior.item.author)) map.set(item.id,{row,item});
+      if (!prior || (isCanonical&&!canonical.get(item.id))
+        || (isCanonical===canonical.get(item.id) && ((!prior.item.text&&item.text) || (item.text&&item.author&&!prior.item.author)))) {
+        map.set(item.id,{row,item}); canonical.set(item.id,isCanonical);
+      }
     }
     return [...map.values()];
   }
@@ -265,31 +272,39 @@
       const onInput = () => { notified = true; };
       el.addEventListener('input',onInput);
       try {
-        const stillEmpty=()=>el.isConnected && !notified && !inputState(el).text && !inputState(el).hasRichContent;
-        // Prefer modern editor events; no OS clipboard permission or write.
-        let claimed=false, inserted=false;
-        if(typeof ClipboardEvent==='function' && typeof DataTransfer==='function'){
-          try{
-            const data=new DataTransfer();data.setData('text/plain',text);
-            claimed=!el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,composed:true,clipboardData:data}));
-          }catch{/* Browser may not implement synthetic ClipboardEvent. */}
+        const retained=()=>readInput(el)===normalizeInputText(text);
+        const untouched=()=>{const state=inputState(el);return el.isConnected&&!state.text&&!state.hasRichContent;};
+        // An attempt may only be followed by another attempt when it left
+        // the editor completely untouched. Partial text stops everything:
+        // stacking a second insertion path on top of it risks duplicates.
+        const attempt=fn=>{
+          fn();
+          if(retained())return true;
+          if(!untouched())throw new Error('This editor did not retain the inserted text. Check the composer.');
+          return false;
+        };
+        // The native editing command is the path the previous release was
+        // verified on, so it goes first. Modern editor events and direct
+        // insertion are fallbacks for editors where it does nothing, not
+        // replacements that change behaviour on editors where it works.
+        let done=attempt(()=>{try{document.execCommand('insertText',false,text);}catch{/* A deprecated browser editing command may be unavailable. */}});
+        if(!done&&typeof ClipboardEvent==='function' && typeof DataTransfer==='function'){
+          done=attempt(()=>{
+            try{
+              const data=new DataTransfer();data.setData('text/plain',text);
+              el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,composed:true,clipboardData:data}));
+            }catch{/* Browser may not implement synthetic ClipboardEvent. */}
+          });
         }
-        if(!claimed&&stillEmpty()){
-          const before=new InputEvent('beforeinput',{bubbles:true,cancelable:true,composed:true,inputType:'insertText',data:text});
-          claimed=!el.dispatchEvent(before);
+        if(!done){
+          done=attempt(()=>{el.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,composed:true,inputType:'insertText',data:text}));});
         }
-        // Maintain native editing compatibility with Muse when synthetic
-        // events are unhandled. This is a fallback, not the only path.
-        if(!claimed&&stillEmpty()){
-          try{inserted=typeof document.execCommand==='function'&&document.execCommand('insertText',false,text);}
-          catch{/* A deprecated browser editing command may be unavailable. */}
-        }
-        if(!claimed&&!inserted&&stillEmpty()){
+        if(!done){
           range.selectNodeContents(el);range.deleteContents();
           const node=document.createTextNode(text);range.insertNode(node);
           range.setStartAfter(node);range.collapse(true);selection.removeAllRanges();selection.addRange(range);
         }
-        if (readInput(el) !== normalizeInputText(text)) {
+        if (!retained()) {
           throw new Error('This editor did not retain the inserted text. Check the composer.');
         }
         // Browser editing commands normally dispatch input. Notify the editor
@@ -446,5 +461,5 @@
     }
     throw new Error('Could not generate a unique selector. Enter one in Advanced settings.');
   }
-  globalThis.__mdcDom = {version:'0.2.3', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
+  globalThis.__mdcDom = {version:'0.2.4', ROWS, CONTENT, CONTENT_HINTS, clean, textOf, rowIdentity, rowFor, candidates, extract, rows, messageList, messageMetrics, visible, composer, normalizeInputText, inputState, readInput, describeInput, setInput, watchControls, beginControlRead, endControlRead, controlInfo, emptySendSignatures, describeControl, sendButton, busy, selectorFor};
 })();
