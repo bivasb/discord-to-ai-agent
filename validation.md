@@ -1,3 +1,12 @@
+# Separator classification fix: 0.3.5
+
+- 179 automated tests pass, including the exact DIV/role=separator/list-item-prefix structure identified in the diagnostic export.
+- Regression checks cover explicit divider IDs without a role, malformed real message rows continuing to warn, and no divider text in exported structural samples.
+- Only layout classification changes; the delivery path and timing are unchanged. The supplied export confirms the prior duplicate-confirmation fix coalesced the second identity and submitted once.
+- Live signed-in browser testing remains pending.
+
+---
+
 # Diagnostic follow-up: 0.3.4
 
 - 177 tests pass, including a source-to-worker test for an unmarked timestamp-only row replaced by a second canonical ID: the initial copy is delivered before confirmation, and no second delivery occurs.

@@ -153,3 +153,22 @@ test('a malformed canonical message row still triggers a specific health metric'
   assert.ok(m.unidentifiedMessageRows>0);
   assert.ok(m.unidentifiedSamples.some(x=>x.messageEvidence));
 });
+
+test('Discord div date separator with chat-messages list prefix is excluded from message health counts',()=>{
+  const divider=new Element('div',{role:'separator','data-list-item-id':'chat-messages___divider-example',class:'divider_example hasContent_example'},['Private divider label']);
+  const row=discordRow(idAt(stamp,1),'Message','Alice');
+  const list=new Element('ol',{'aria-label':'Channel messages'},[divider,row]);
+  const dom=load(list),metrics=dom.messageMetrics(list);
+  assert.equal(metrics.visibleRows,1);assert.equal(metrics.identifiedRows,1);
+  assert.equal(metrics.unidentifiedMessageRows,0);assert.equal(metrics.excludedLayoutRows,1);
+  assert.equal(dom.candidates(list).includes(divider),false);
+  assert.ok(!JSON.stringify(metrics).includes('Private divider label'));
+});
+test('explicit divider identity is ignored even when its role attribute is absent',()=>{
+  const divider=new Element('div',{'data-list-item-id':'chat-messages___divider-example'},['Date label']);
+  const malformed=new Element('div',{'data-list-item-id':'chat-messages___chat-messages-broken'},['Unidentified message']);
+  const list=new Element('ol',{'aria-label':'Channel messages'},[divider,malformed]);
+  const dom=load(list),metrics=dom.messageMetrics(list);
+  assert.equal(metrics.excludedLayoutRows,1);assert.ok(metrics.unidentifiedMessageRows>0);
+  assert.equal(dom.candidates(list).includes(malformed),true);
+});

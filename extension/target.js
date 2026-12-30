@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__mdcTarget === '0.3.4') return;
-  globalThis.__mdcTarget = '0.3.4';
+  if (globalThis.__mdcTarget === '0.3.5') return;
+  globalThis.__mdcTarget = '0.3.5';
   const dom = globalThis.__mdcDom;
   const receipts = new Map();
   function record(id,result) {
@@ -13,7 +13,7 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function deliver(message) {
-    if (message.version !== '0.3.4') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh the destination chat.'};
+    if (message.version !== '0.3.5') return {status:'blocked',note:'Outdated delivery request. Reload the extension and refresh the destination chat.'};
     const receipt = receipts.get(message.id);
     if (receipt && !(receipt.status === 'staged' && message.resumeStaged)) return receipt;
     if (location.href !== message.target.url) return {status:'blocked',note:'The destination chat is no longer on the selected thread.'};
@@ -256,7 +256,7 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === 'TARGET_PING') {
-      sendResponse({version:'0.3.4'});
+      sendResponse({version:'0.3.5'});
     }
     if (message.type === 'TARGET_INSPECT') {
       try { sendResponse({ok:true, diagnostic:inspect(message.target)}); }
