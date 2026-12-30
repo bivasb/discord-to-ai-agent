@@ -5,7 +5,7 @@
   <title>Discord to AI Agent</title><link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.6</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
+  <header><div><span class="eyebrow">LOCAL BROWSER RELAY · 0.2.7</span><h1>Discord to AI Agent</h1><p>Discord text → AI agent (Muse)</p></div><button id="open-window" class="header-button">Open larger window</button></header>
   <aside id="delivery-banner" role="status" aria-live="polite"><strong id="delivery-title">Loading delivery settings…</strong><p id="delivery-detail"></p></aside>
   <main>
     <section>
@@ -32,7 +32,7 @@
       <h2>3. Capture new messages</h2>
       <p>Keep the selected Discord channel at its newest messages. Existing posts and image-only posts are excluded. An edit or a late fragment updates a message that is still waiting in the queue. Re-renders of the same ID are ignored. Separate confirmed posts remain separate. An ambiguous identity match is held for review.</p>
       <div class="buttons"><button id="start">Start capture</button><button id="pause" class="secondary">Pause</button></div>
-      <p id="status" role="status">Loading…</p><p id="heartbeat" class="muted"></p>
+      <p id="status" role="status">Loading…</p><p id="heartbeat" class="muted"></p><details><summary>Capture diagnostics</summary><pre id="source-details"></pre></details>
       <p id="health" class="diagnostic" role="status"></p>
       <p id="metrics" class="muted"></p>
       <details><summary>Optional capture filters and alerts</summary>

@@ -8,7 +8,7 @@ export const DEFAULT_THREAD = "https://muse.ai/";
 export const MAX_TEXT = 16000;
 export const MAX_QUEUE = 500;
 export const MAX_SEEN = 10000;
-export const VERSION = "0.2.6";
+export const VERSION = "0.2.7";
 export const DUPLICATE_WINDOW_MS = 2000;
 export const DISCORD_EPOCH = 1420070400000n;
 
@@ -80,10 +80,11 @@ export function cleanText(text) {
 export function captureEvidence(value) {
   if(!value||typeof value!=='object')return null;
   const out={};
-  for(const key of ['rowId','listItemId','nodeKey','state','tag','strategy','authorMethod'])
+  for(const key of ['rowId','listItemId','nodeKey','state','tag','strategy','authorMethod','idShape','confirmationOf','replacedNodeKey'])
     if(typeof value[key]==='string')out[key]=value[key].slice(0,180);
   out.bodyIds=Array.isArray(value.bodyIds)?value.bodyIds.filter(x=>typeof x==='string').slice(0,4).map(x=>x.slice(0,180)):[];
   out.detached=value.detached===true;
+  out.replacementObserved=value.replacementObserved===true;
   if(Number.isInteger(value.textLength))out.textLength=Math.max(0,Math.min(MAX_TEXT+1,value.textLength));
   return out;
 }
@@ -100,10 +101,16 @@ export function addActivity(state, text, level = 'info', event={}) {
   state.activity=state.activity.slice(0,200);
 }
 function provenAlias(a,b) {
-  return b.aliasOf===a.id && a.capture?.nodeKey && b.capture?.nodeKey===a.capture.nodeKey && duplicateContent(a,b);
+  if(b.aliasOf!==a.id)return false;
+  if(a.capture?.nodeKey&&b.capture?.nodeKey===a.capture.nodeKey&&duplicateContent(a,b))return true;
+  const aa=knownAuthor(a.author),ba=knownAuthor(b.author),delta=b.createdAt-a.createdAt;
+  return Boolean(a.capture?.idShape==='timestamp-only'&&b.capture?.idShape==='snowflake'
+    && b.capture.confirmationOf===a.id&&b.capture.replacedNodeKey===a.capture.nodeKey&&b.capture.replacementObserved
+    && a.capture.nodeKey&&aa&&aa===ba&&cleanText(a.text)===cleanText(b.text)
+    && channelKey(a.sourceUrl)===channelKey(b.sourceUrl)&&delta>=0&&delta<=30000);
 }
 function independentRows(a,b) {
-  const stable=x=>x.capture?.state==='settled'&&!x.capture.detached
+  const stable=x=>x.capture?.state==='settled'&&x.capture.idShape!=='timestamp-only'&&!x.capture.detached
     && x.capture.bodyIds?.includes('message-content-'+x.id);
   return stable(a)&&stable(b)&&a.capture.nodeKey&&b.capture.nodeKey&&a.capture.nodeKey!==b.capture.nodeKey;
 }
@@ -253,7 +260,7 @@ export function acceptMessage(state, raw, now = Date.now()) {
     rememberId(state,id);
     state.duplicatesSuppressed++;
     return {accepted:false,reason:'duplicate-content',duplicateOf:alias.id,
-      decision:'same-row-id-transition',otherCapture:alias.capture,deltaMs:createdAt-alias.createdAt};
+      decision:alias.capture?.nodeKey===message.capture?.nodeKey?'same-row-id-transition':'provisional-confirmation',otherCapture:alias.capture,deltaMs:createdAt-alias.createdAt};
   }
   if(similar&&!independentRows(similar,message)){
     // Text similarity alone cannot prove identity. Keep the candidate visible
@@ -266,6 +273,12 @@ export function acceptMessage(state, raw, now = Date.now()) {
   if (unfinished.length >= MAX_QUEUE) return {accepted:false, reason:'queue-full'};
   state.queue.push(message);
   rememberId(state, id);
+  if(message.aliasOf&&message.capture?.confirmationOf===message.aliasOf&&message.capture.replacementObserved
+    && message.capture.replacedNodeKey&&message.capture.idShape==='snowflake'
+    && /^\d{15,22}$/.test(message.aliasOf)&&(BigInt(message.aliasOf)&4194303n)===0n
+    && (BigInt(id)&4194303n)!==0n && knownAuthor(message.author)
+    && createdAt>=snowflakeTime(message.aliasOf)&&createdAt-snowflakeTime(message.aliasOf)<=30000)
+    rememberId(state,message.aliasOf);
   pruneQueue(state);
   state.lastCaptureAt = now;
   return {accepted: true, message,similarTo:similar?.id,otherCapture:similar?.capture,deltaMs:similar?createdAt-similar.createdAt:undefined,decision:similar?(message.status==='review'?'ambiguous-repeat-held':'distinct-rows-preserved'):'new-id'};
@@ -319,9 +332,9 @@ export function healthStatus(state, now=Date.now(), tabs={}) {
   if(now-since>10000)return {level:'error',label:'!',note:'Discord heartbeat stale (>10 seconds). Open the selected channel.'};
   const metrics=state.sourceMetrics;
   if(metrics?.oldestPendingMs>10000)return {level:'warning',label:'!',note:'A capture candidate has been waiting over 10 seconds; inspect capture diagnostics.'};
-  if(metrics && (!metrics.listFound || metrics.visibleRows>metrics.identifiedRows)){
-    return {level:'warning',label:'!',note:'Discord extraction degraded: message list missing or unidentified rows.'};
-  }
+  if(metrics&&!metrics.listFound)return {level:'warning',label:'!',note:'Discord message list not found. Open the connected channel.'};
+  const unreadable=metrics?(metrics.unidentifiedMessageRows??Math.max(0,metrics.visibleRows-metrics.identifiedRows)):0;
+  if(unreadable>0)return {level:'warning',label:'!',note:'Discord extraction degraded: '+unreadable+' message identity row(s) unreadable. Export diagnostics.'};
   if(state.config.mode==='send'){
     const item=state.queue.find(x=>!['submitted','skipped'].includes(x.status));
     if(item?.status==='review')return {level:'error',label:'!',note:'A delivery needs review; later messages are held.'};

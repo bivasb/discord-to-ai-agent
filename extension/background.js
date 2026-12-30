@@ -404,7 +404,7 @@ async function handle(message, sender) {
     case 'SOURCE_DIAGNOSTIC': {
       if(!sourceSender(sender,value)||!samePage(sender.url,value.config.source.url)||message.version!==VERSION)
         throw new Error('Unconnected diagnostic source.');
-      if(!['row_id_changed','transient_candidate_waiting','transient_candidate_dropped'].includes(message.code))
+      if(!['row_id_changed','transient_candidate_waiting','transient_candidate_dropped','provisional_id_waiting','confirmation_correlated'].includes(message.code))
         throw new Error('Unknown diagnostic event.');
       const candidate={...value,activity:[...value.activity]};
       addActivity(candidate,'Capture lifecycle: '+message.code,'info',{
@@ -427,7 +427,7 @@ async function handle(message, sender) {
         : result.message.status==='review'?'Possible repeated text held for review: '+message.id:'Captured '+message.id,
         result.message.status==='review'?'warning':'info',
         {...context,code:result.updated?'capture_updated':result.message.status==='review'?'ambiguous_repeat_held':'capture_saved',status:result.message.status});
-      if(result.reason==='duplicate-content')addActivity(candidate,'Same-row ID transition coalesced: '+message.id,
+      if(result.reason==='duplicate-content')addActivity(candidate,'Confirmed identity transition coalesced: '+message.id,
         'info',{...context,code:'identity_alias_coalesced'});
       if(result.reason==='duplicate')addActivity(candidate,'Known message ID ignored: '+message.id,
         'info',{...context,code:'same_id_ignored'});

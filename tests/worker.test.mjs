@@ -597,3 +597,35 @@ test('a failed pending text update remains durable-retryable after capture prove
   assert.equal((await h.command(payload,h.source)).result.updated,true);
   assert.equal((await h.state()).queue[0].text,'Complete text');
 });
+
+test('one typed post with two settled DOM IDs yields exactly one delivery without waiting for confirmation',async()=>{
+  const h=await harness();await h.connect();await h.mode('send');
+  const [domCode,sourceCode]=await Promise.all(['dom.js','source.js'].map(name=>readFile(new URL('../extension/'+name,import.meta.url),'utf8')));
+  const list=new Element('ol',{'aria-label':'Channel messages'});let notify;
+  class Observer{constructor(callback){this.callback=callback;}observe(root){if(root===list)notify=this.callback;}disconnect(){}}
+  const context=vm.createContext({...environment(list),location:{href:sourceUrl},MutationObserver:Observer,
+    setTimeout,clearTimeout,setInterval:fn=>{const t=setInterval(fn,5000);t.unref();return t;},clearInterval,
+    chrome:{runtime:{id:'test-extension',sendMessage:m=>h.request(m,h.source),
+      onMessage:{addListener:fn=>h.receivers.set(1,fn),removeListener:()=>h.receivers.delete(1)}}}});
+  vm.runInContext(domCode,context);vm.runInContext(sourceCode,context);
+  const delivered=[];h.setDelivery(async m=>{delivered.push(m.text);return {status:'submitted'};});
+  try{
+    await h.command({type:'START'});const now=Date.now(),nonce=idAt(now,0),server=idAt(now+281,4207);
+    const temporary=discordRow(nonce,'One typed message','AlertBot');
+    temporary.tagName='DIV';temporary.id='';delete temporary.attributes.id;
+    list.append(temporary);notify([{type:'childList',target:list,addedNodes:[temporary],removedNodes:[]}]);
+    const deadline=Date.now()+1200;
+    while(!delivered.length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.deepEqual(delivered,['One typed message'],'first delivery must not await a server confirmation');
+    temporary.remove();const confirmed=discordRow(server,'One typed message','AlertBot');
+    confirmed.tagName='DIV';confirmed.id='';delete confirmed.attributes.id;list.append(confirmed);
+    notify([{type:'childList',target:list,addedNodes:[confirmed],removedNodes:[temporary]}]);
+    await new Promise(resolve=>setTimeout(resolve,250));
+    const state=await h.state();
+    assert.deepEqual(delivered,['One typed message']);
+    assert.equal(state.queue.length,1);assert.equal(state.duplicatesSuppressed,1);
+    const event=state.activity.find(x=>x.code==='identity_alias_coalesced');
+    assert.ok(event);assert.equal(event.details.decision,'provisional-confirmation');
+    assert.ok(state.activity.some(x=>x.code==='confirmation_correlated'));
+  }finally{context.__mdcSource.dispose();}
+});

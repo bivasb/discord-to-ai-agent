@@ -109,6 +109,7 @@ function render(updateForm) {
   $('health').textContent=state.health?.note||'';
   $('metrics').textContent=state.sourceMetrics ? `Message rows: ${state.sourceMetrics.identifiedRows} identified / ${state.sourceMetrics.visibleRows} mounted · ${state.sourceMetrics.extractedTextRows??0} text extracted`:'';
   $('health-notify').checked=Boolean(c.notifyHealth);
+  $('source-details').textContent=state.sourceMetrics?JSON.stringify(state.sourceMetrics,null,2):'Waiting for source metrics.';
   const values = {mode:c.mode,metadata:c.includeMetadata,'input-selector':c.target.inputSelector,'send-selector':c.target.sendSelector,'filter-authors':c.filterAuthors||'','filter-keywords':c.filterKeywords||''};
   for (const [id,value] of Object.entries(values)) {
     if (dirty.has(id) || saving.get(id)) continue;

@@ -1,3 +1,12 @@
+# Diagnostic follow-up: 0.2.7
+
+- 188 tests pass, including a source-to-worker test for an unmarked timestamp-only row replaced by a second canonical ID: the initial copy is delivered before confirmation, and no second delivery occurs.
+- New tests cover layout-only false warnings, malformed canonical rows, structural sample redaction, 91 ms synthetic-clock capture for timestamp-only IDs, legitimate independent rows, known-author correlation, late confirmations and persistent alias protection.
+- The provided diagnostic file established a double-send and an overly broad warning condition. It did not include a live DOM snapshot. The replacement sequence is reproduced locally; signed-in Discord/Muse validation remains pending.
+- No extra confirmation timer was added to the delivery path. Correlation is applied when the later representation arrives.
+
+---
+
 # Capture identity and diagnostics audit: 0.2.6
 
 - 177 automated Node tests pass; version consistency and syntax checks pass.
